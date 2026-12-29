@@ -301,12 +301,8 @@ class TouchService : AccessibilityService() {
     }
 
     
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 380))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
+        
+    
 
     fun waitMs(ms: Long, next: () -> Unit) {
         handler.postDelayed(next, ms)
