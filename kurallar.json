@@ -1,10 +1,5 @@
 {
-  "dribble_keywords": [
-    "RAKİBİNİ GEÇ", "RAKIBINI GEC",
-    "ÇALIM AT", "CALIM AT",
-    "SÜRÜKLE", "SURUKLE",
-    "SAĞA SOLA", "SAGA SOLA"
-  ],
+  "dribble_keywords": [],
   "shot_keywords": [
     "KALEYE", "VURACAGIN", "VURACAĞIN",
     "DOKUN", "BARAJ", "HALKA DOLUNCA",
@@ -36,10 +31,7 @@
     "GÜNÜ BITIR", "GUNU BITIR", "GÜNÜ BİTİR",
     "GECEYİ BİTİR", "GECEYI BITIR"
   ],
-  "scroll_keywords": [
-    "MAÇ SONU", "MAC SONU",
-    "KENDİ KARTINI YAP", "KENDI KARTINI YAP"
-  ],
+  "scroll_keywords": [],
   "choice_keywords": [
     "ŞEHİRDE", "SEHIRDE",
     "KARAR",
@@ -53,7 +45,7 @@
   ],
   "choice_tap_x": 0.5,
   "choice_tap_y": 0.89,
-  "delay_after_action_ms": 650,
-  "delay_idle_ms": 250,
-  "show_debug_toast": false
+  "delay_after_action_ms": 1400,
+  "delay_idle_ms": 600,
+  "show_debug_toast": true
 }
