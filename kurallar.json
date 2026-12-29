@@ -1,0 +1,22 @@
+{
+  "shot_keywords": ["KALEYE", "VURACAGIN", "VURACAĞIN"],
+  "shot_x_left": 0.38,
+  "shot_x_right": 0.62,
+  "shot_y": 0.44,
+  "button_keywords": [
+    "MAÇA ÇIK", "MACA CIK",
+    "DEVAM",
+    "KAFAYLA VUR",
+    "TOPUN BAŞINA GEÇ", "TOPUN BASINA GEC",
+    "TOPU SEN AL", "ATIŞI SEN YAP", "ATISI SEN YAP",
+    "HAFTAYA HAZIRIM",
+    "GÜNÜ BITIR", "GUNU BITIR", "GÜNÜ BİTİR"
+  ],
+  "scroll_keywords": ["MAÇ SONU", "MAC SONU", "KENDİ KARTINI YAP", "KENDI KARTINI YAP"],
+  "choice_keywords": ["ŞEHİRDE", "SEHIRDE", "KARAR", "TARAFTAR", "TAKIM", "HOCA", "PROFESYONELL"],
+  "choice_tap_x": 0.5,
+  "choice_tap_y": 0.89,
+  "delay_after_action_ms": 1400,
+  "delay_idle_ms": 1000,
+  "show_debug_toast": true
+}
