@@ -283,15 +283,24 @@ class TouchService : AccessibilityService() {
             .build()
         dispatchGesture(gesture, null, null)
     }
-
     fun swipeDribble(w: Float, h: Float) {
-        val goRight = Math.random() > 0.5
-        val startX = if (goRight) w * 0.18f else w * 0.82f
-        val endX = if (goRight) w * 0.82f else w * 0.18f
         val y = h * 0.72f
         val path = Path().apply {
-            moveTo(startX, y)
-            lineTo(endX, y)
+            // 1. Rakip için en sağa
+            moveTo(w * 0.50f, y)
+            lineTo(w * 0.88f, y)
+            // 2. Rakip için en sola
+            lineTo(w * 0.12f, y)
+            // 3. Rakip için tekrar en sağa
+            lineTo(w * 0.88f, y)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 1200))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    
         }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 380))
