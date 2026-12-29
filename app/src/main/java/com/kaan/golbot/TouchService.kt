@@ -45,7 +45,7 @@ class TouchService : AccessibilityService() {
     private var shotXRight = 0.64f
     private var shotY = 0.42f
 
-    private var dribbleKeywords = listOf("SÜRÜKLE", "SURUKLE", "SAĞA SOLA", "SAGA SOLA", "TOP SÜR", "TOP SUR", "ÇALIM", "CALIM")
+    private var dribbleKeywords = emptyList<String>()
 
     private var buttonKeywords = listOf(
         "MAÇA ÇIK", "MACA CIK", "DEVAM", "MAÇA DEVAM ET", "MACA DEVAM ET",
@@ -58,7 +58,8 @@ class TouchService : AccessibilityService() {
         "YİNE ŞUT ÇEK", "YINE SUT CEK", "HAFTAYA HAZIRIM",
         "GÜNÜ BITIR", "GUNU BITIR", "GÜNÜ BİTİR", "GECEYİ BİTİR", "GECEYI BITIR"
     )
-    private var scrollKeywords = listOf("MAÇ SONU", "MAC SONU", "KENDİ KARTINI YAP", "KENDI KARTINI YAP")
+    private var scrollKeywords = emptyList<String>()
+
     private var choiceKeywords = listOf(
         "ŞEHİRDE", "SEHIRDE", "KARAR", "TARAFTAR", "TAKIM", "HOCA",
         "PROFESYONELL", "MEDYA", "KRİTİK AN", "KRITIK AN", "VAR'A", "VARA"
