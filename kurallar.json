@@ -1,16 +1,13 @@
 {
   "dribble_keywords": [
-    "SÜRÜKLE", "SURUKLE",
-    "SAĞA SOLA", "SAGA SOLA",
-    "TOP SÜR", "TOP SUR",
-    "EKRANA BAS",
     "RAKİBİNİ GEÇ", "RAKIBINI GEC",
-    "ÇALIM AT", "CALIM AT"
+    "ÇALIM AT", "CALIM AT",
+    "SÜRÜKLE", "SURUKLE",
+    "SAĞA SOLA", "SAGA SOLA"
   ],
   "shot_keywords": [
     "KALEYE", "VURACAGIN", "VURACAĞIN",
     "DOKUN", "BARAJ", "HALKA DOLUNCA",
-    "RÖVAŞATA", "ROVASATA",
     "ARKADAŞINA DOKUN", "ARKADASINA DOKUN"
   ],
   "shot_x_left": 0.24,
