@@ -184,3 +184,246 @@ class TouchService : AccessibilityService() {
             bar.addView(stopBtn, lp)
 
             // Çubuğu parmakla sürükleyip taşıma
+            var initialX = 0
+            var initialY = 0
+            var touchX = 0f
+            var touchY = 0f
+            bar.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialX = params.x
+                        initialY = params.y
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        params.x = initialX + (event.rawX - touchX).toInt()
+                        params.y = initialY + (event.rawY - touchY).toInt()
+                        windowManager?.updateViewLayout(bar, params)
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            windowManager?.addView(bar, params)
+            floatingBar = bar
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun removeFloatingBar() {
+        try {
+            floatingBar?.let { windowManager?.removeView(it) }
+        } catch (_: Exception) {}
+        floatingBar = null
+    }
+
+    fun fetchRemoteRules() {
+        Thread {
+            try {
+                val jsonText = URL(CONFIG_URL).readText()
+                val obj = JSONObject(jsonText)
+
+                obj.optJSONArray("shot_keywords")?.let { arr ->
+                    shotKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
+                shotXLeft = obj.optDouble("shot_x_left", shotXLeft.toDouble()).toFloat()
+                shotXRight = obj.optDouble("shot_x_right", shotXRight.toDouble()).toFloat()
+                shotY = obj.optDouble("shot_y", shotY.toDouble()).toFloat()
+
+                obj.optJSONArray("dribble_keywords")?.let { arr ->
+                    dribbleKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
+
+                obj.optJSONArray("button_keywords")?.let { arr ->
+                    buttonKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
+                obj.optJSONArray("scroll_keywords")?.let { arr ->
+                    scrollKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
+                obj.optJSONArray("choice_keywords")?.let { arr ->
+                    choiceKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
+                choiceTapX = obj.optDouble("choice_tap_x", choiceTapX.toDouble()).toFloat()
+                choiceTapY = obj.optDouble("choice_tap_y", choiceTapY.toDouble()).toFloat()
+                delayAfterAction = obj.optLong("delay_after_action_ms", delayAfterAction)
+                delayIdle = obj.optLong("delay_idle_ms", delayIdle)
+                showDebugToast = obj.optBoolean("show_debug_toast", showDebugToast)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }.start()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    fun tap(x: Float, y: Float, onDone: (() -> Unit)? = null) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                onDone?.invoke()
+            }
+        }, null)
+    }
+
+    fun swipeUp(w: Float, h: Float) {
+        val path = Path().apply {
+            moveTo(w * 0.5f, h * 0.78f)
+            lineTo(w * 0.5f, h * 0.25f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 300))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    fun swipeDribble(w: Float, h: Float) {
+        val goRight = Math.random() > 0.5
+        val startX = if (goRight) w * 0.18f else w * 0.82f
+        val endX = if (goRight) w * 0.82f else w * 0.18f
+        val y = h * 0.72f
+        val path = Path().apply {
+            moveTo(startX, y)
+            lineTo(endX, y)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 380))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    fun waitMs(ms: Long, next: () -> Unit) {
+        handler.postDelayed(next, ms)
+    }
+
+    fun runGolSequence() {
+        if (!isRunning || isPaused) return
+        fetchRemoteRules()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
+                                val bitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                screenshot.hardwareBuffer.close()
+
+                                if (bitmap != null) {
+                                    processScreen(bitmap)
+                                } else {
+                                    debugToast("Ekran bos geldi")
+                                    waitMs(delayIdle) { runGolSequence() }
+                                }
+                            } catch (e: Exception) {
+                                debugToast("Bitmap hatasi")
+                                waitMs(delayIdle) { runGolSequence() }
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            debugToast("Ekran alinamiyor (Kod: $errorCode)")
+                            waitMs(delayIdle) { runGolSequence() }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                debugToast("Izin hatasi")
+                waitMs(delayIdle) { runGolSequence() }
+            }
+        }
+    }
+
+    private fun processScreen(bitmap: Bitmap) {
+        val rec = recognizer
+        if (rec == null) {
+            bitmap.recycle()
+            try {
+                recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            } catch (_: Exception) {}
+            waitMs(delayIdle) { runGolSequence() }
+            return
+        }
+
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+
+        rec.process(image)
+            .addOnSuccessListener { visionText ->
+                var actionTaken = false
+                val fullText = visionText.text.uppercase()
+
+                // 1. Öncelik: Top Sürme / Çalım (Sağa-Sola Kaydırma)
+                if (dribbleKeywords.any { fullText.contains(it) }) {
+                    debugToast("Top suruluyor!")
+                    swipeDribble(w, h)
+                    actionTaken = true
+                }
+
+                // 2. Öncelik: 3D Şut / Frikik / Penaltı Ekranı
+                if (!actionTaken && shotKeywords.any { fullText.contains(it) }) {
+                    val targetX = if (Math.random() > 0.5) w * shotXLeft else w * shotXRight
+                    val targetY = h * shotY
+                    debugToast("Sut cekiliyor!")
+                    tap(targetX, targetY)
+                    actionTaken = true
+                }
+
+                // 3. Öncelik: Doğrudan tıklanacak tüm yeşil ve beyaz buton yazıları
+                if (!actionTaken) {
+                    for (block in visionText.textBlocks) {
+                        val t = block.text.uppercase()
+                        if (buttonKeywords.any { t.contains(it) }) {
+                            val box = block.boundingBox
+                            if (box != null) {
+                                debugToast("Tiklandi: ${block.text.take(15)}")
+                                tap(box.centerX().toFloat(), box.centerY().toFloat())
+                                actionTaken = true
+                                break
+                            }
+                        }
+                    }
+                }
+
+                // 4. Öncelik: Maç Sonu ekranı kaydırma
+                if (!actionTaken && scrollKeywords.any { fullText.contains(it) }) {
+                    debugToast("Asagi kaydiriliyor")
+                    swipeUp(w, h)
+                    actionTaken = true
+                }
+
+                // 5. Öncelik: Şehirde / Menajer / Maç İçi Karar Ekranı
+                if (!actionTaken && choiceKeywords.any { fullText.contains(it) }) {
+                    debugToast("Karar secildi")
+                    tap(w * choiceTapX, h * choiceTapY)
+                    actionTaken = true
+                }
+
+                if (!actionTaken) {
+                    debugToast("Bekleniyor...")
+                }
+
+                bitmap.recycle()
+                waitMs(if (actionTaken) delayAfterAction else delayIdle) { runGolSequence() }
+            }
+            .addOnFailureListener {
+                debugToast("OCR hatasi")
+                bitmap.recycle()
+                waitMs(delayIdle) { runGolSequence() }
+            }
+    }
+}
