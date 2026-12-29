@@ -1,22 +1,62 @@
 {
-  "shot_keywords": ["KALEYE", "VURACAGIN", "VURACAĞIN"],
-  "shot_x_left": 0.38,
-  "shot_x_right": 0.62,
-  "shot_y": 0.44,
+  "dribble_keywords": [
+    "SÜRÜKLE", "SURUKLE",
+    "SAĞA SOLA", "SAGA SOLA",
+    "TOP SÜR", "TOP SUR",
+    "EKRANA BAS",
+    "RAKİBİNİ GEÇ", "RAKIBINI GEC",
+    "ÇALIM AT", "CALIM AT"
+  ],
+  "shot_keywords": [
+    "KALEYE", "VURACAGIN", "VURACAĞIN",
+    "DOKUN", "BARAJ", "HALKA DOLUNCA",
+    "RÖVAŞATA", "ROVASATA",
+    "ARKADAŞINA DOKUN", "ARKADASINA DOKUN"
+  ],
+  "shot_x_left": 0.24,
+  "shot_x_right": 0.76,
+  "shot_y": 0.32,
   "button_keywords": [
     "MAÇA ÇIK", "MACA CIK",
     "DEVAM",
+    "MAÇA DEVAM ET", "MACA DEVAM ET",
+    "GOLÜ KABUL ET", "GOLU KABUL ET",
+    "BİTİR", "BITIR",
+    "RÖVAŞATA", "ROVASATA",
+    "PASI AL VE VUR",
+    "KONTROL ET",
+    "GÖSTER KENDİNİ", "GOSTER KENDINI",
+    "GEÇ", "GEC",
     "KAFAYLA VUR",
+    "TOPA İLK SEN YETİŞ", "TOPA ILK SEN YETIS",
+    "İLK DOKUNUŞU YAP", "ILK DOKUNUSU YAP",
+    "RAKİPLERİN ÜSTÜNE YÜRÜ", "RAKIPLERIN USTUNE YURU",
     "TOPUN BAŞINA GEÇ", "TOPUN BASINA GEC",
     "TOPU SEN AL", "ATIŞI SEN YAP", "ATISI SEN YAP",
+    "DİREKT BİTİR", "DIREKT BITIR",
+    "YİNE ŞUT ÇEK", "YINE SUT CEK",
     "HAFTAYA HAZIRIM",
-    "GÜNÜ BITIR", "GUNU BITIR", "GÜNÜ BİTİR"
+    "GÜNÜ BITIR", "GUNU BITIR", "GÜNÜ BİTİR",
+    "GECEYİ BİTİR", "GECEYI BITIR"
   ],
-  "scroll_keywords": ["MAÇ SONU", "MAC SONU", "KENDİ KARTINI YAP", "KENDI KARTINI YAP"],
-  "choice_keywords": ["ŞEHİRDE", "SEHIRDE", "KARAR", "TARAFTAR", "TAKIM", "HOCA", "PROFESYONELL"],
+  "scroll_keywords": [
+    "MAÇ SONU", "MAC SONU",
+    "KENDİ KARTINI YAP", "KENDI KARTINI YAP"
+  ],
+  "choice_keywords": [
+    "ŞEHİRDE", "SEHIRDE",
+    "KARAR",
+    "TARAFTAR",
+    "TAKIM",
+    "HOCA",
+    "PROFESYONELL",
+    "MEDYA",
+    "VAR'A", "VARA",
+    "BİR ŞANS DAHA", "BIR SANS DAHA"
+  ],
   "choice_tap_x": 0.5,
   "choice_tap_y": 0.89,
-  "delay_after_action_ms": 1400,
-  "delay_idle_ms": 1000,
-  "show_debug_toast": true
+  "delay_after_action_ms": 650,
+  "delay_idle_ms": 250,
+  "show_debug_toast": false
 }
