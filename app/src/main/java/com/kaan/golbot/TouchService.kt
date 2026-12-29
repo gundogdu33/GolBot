@@ -11,6 +11,7 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 class TouchService : AccessibilityService() {
@@ -21,11 +22,16 @@ class TouchService : AccessibilityService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var recognizer: TextRecognizer? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        try {
+            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -62,39 +68,57 @@ class TouchService : AccessibilityService() {
         if (!isRunning) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        val hwBitmap = Bitmap.wrapHardwareBuffer(
-                            screenshot.hardwareBuffer,
-                            screenshot.colorSpace
-                        )
-                        val bitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                        screenshot.hardwareBuffer.close()
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
+                                val bitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                screenshot.hardwareBuffer.close()
 
-                        if (bitmap != null) {
-                            processScreen(bitmap)
-                        } else {
+                                if (bitmap != null) {
+                                    processScreen(bitmap)
+                                } else {
+                                    waitMs(1000) { runGolSequence() }
+                                }
+                            } catch (e: Exception) {
+                                waitMs(1000) { runGolSequence() }
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
                             waitMs(1000) { runGolSequence() }
                         }
                     }
-
-                    override fun onFailure(errorCode: Int) {
-                        waitMs(1000) { runGolSequence() }
-                    }
-                }
-            )
+                )
+            } catch (e: Exception) {
+                waitMs(1000) { runGolSequence() }
+            }
         }
     }
 
     private fun processScreen(bitmap: Bitmap) {
+        val rec = recognizer
+        if (rec == null) {
+            bitmap.recycle()
+            try {
+                recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            } catch (_: Exception) {}
+            waitMs(1000) { runGolSequence() }
+            return
+        }
+
         val image = InputImage.fromBitmap(bitmap, 0)
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
 
-        recognizer.process(image)
+        rec.process(image)
             .addOnSuccessListener { visionText ->
                 var actionTaken = false
                 val fullText = visionText.text.uppercase()
