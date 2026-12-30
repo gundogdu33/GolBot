@@ -11,11 +11,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
@@ -30,6 +30,8 @@ import org.opencv.imgproc.Imgproc
 
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class TouchService : AccessibilityService() {
 
@@ -103,6 +105,14 @@ class TouchService : AccessibilityService() {
     private var lastTapTime = 0L
     private var lastDecision = ""
 
+    // MENÜ OTOMASYONU
+
+    private var lastMenuTapTime = 0L
+    private var menuTapCount = 0
+
+    private val menuTapCooldown = 2200L
+    private val maximumMenuTaps = 12
+
     // OTO ŞUT GÜVENLİK DURUMU
 
     private var stableShotFrames = 0
@@ -158,6 +168,10 @@ class TouchService : AccessibilityService() {
         isRunning = true
         resetShotTracking()
 
+        lastMenuTapTime = 0L
+        menuTapCount = 0
+        lastTapText = ""
+
         handler.removeCallbacks(loopRunnable)
 
         status = "GolBot çalışıyor"
@@ -174,6 +188,8 @@ class TouchService : AccessibilityService() {
         status = "GolBot durduruldu"
     }
 
+    // EKRAN GÖRÜNTÜSÜ
+
     private fun takeGameScreenshot() {
         if (screenshotBusy || !isRunning) return
 
@@ -181,7 +197,7 @@ class TouchService : AccessibilityService() {
 
         try {
             takeScreenshot(
-                Display.DEFAULT_DISPLAY,
+                android.view.Display.DEFAULT_DISPLAY,
                 screenshotExecutor,
                 object : TakeScreenshotCallback {
 
@@ -234,6 +250,8 @@ class TouchService : AccessibilityService() {
         }
     }
 
+    // EKRAN ANALİZİ VE KARAR SIRASI
+
     private fun analyzeScreen(bitmap: Bitmap) {
 
         if (!isRunning) {
@@ -261,6 +279,15 @@ class TouchService : AccessibilityService() {
                     return@addOnSuccessListener
                 }
 
+                // 1. ÖNCE MENÜ VE YEŞİL DEVAM BUTONU
+                // Saha algılansa bile menü kontrolü atlanmaz.
+
+                if (analyzeMenu(result, bitmap)) {
+                    return@addOnSuccessListener
+                }
+
+                // 2. OYUN TALİMATINI ANALİZ ET
+
                 val decision = analyzeGameDecision(result.text)
 
                 if (
@@ -274,14 +301,18 @@ class TouchService : AccessibilityService() {
                     registerShotInstructionMiss()
                 }
 
+                // 3. DİĞER POZİSYON TALİMATLARI
+
                 if (decision != null) {
                     showDecision(decision, visual)
                     return@addOnSuccessListener
                 }
 
+                // 4. SAHA ALGILANDIYSA DURUMU BİLDİR
+
                 if (pitchDetected) {
                     status = buildString {
-                        append("Saha algılandı")
+                        append("3D saha algılandı")
 
                         if (visual != null) {
                             append(" | Beyaz aday: ")
@@ -300,7 +331,7 @@ class TouchService : AccessibilityService() {
                     return@addOnSuccessListener
                 }
 
-                analyzeMenu(result.text)
+                status = "Menü veya oyun talimatı bekleniyor"
             }
             .addOnFailureListener { error ->
                 status = "OCR hatası: ${error.message}"
@@ -312,7 +343,221 @@ class TouchService : AccessibilityService() {
             }
     }
 
-    // AÇIK ŞUT TALİMATI KONTROLÜ
+    // GÜVENLİ MENÜ TANIMA VE TIKLAMA
+
+    private fun analyzeMenu(
+        result: Text,
+        bitmap: Bitmap
+    ): Boolean {
+
+        val candidates = mutableListOf<Pair<String, android.graphics.Rect>>()
+
+        for (block in result.textBlocks) {
+            for (line in block.lines) {
+
+                val normalized = normalize(line.text)
+                val bounds = line.boundingBox ?: continue
+
+                if (normalized.isBlank()) continue
+
+                val allowed = allowedButton(normalized)
+
+                if (allowed != null) {
+                    candidates.add(
+                        Pair(allowed, bounds)
+                    )
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            return false
+        }
+
+        val now = System.currentTimeMillis()
+
+        if (now - lastMenuTapTime < menuTapCooldown) {
+            status = "Menü: Dokunma bekleme süresi"
+            return true
+        }
+
+        if (menuTapCount >= maximumMenuTaps) {
+            status = "Menü: Güvenlik sınırı - Botu yeniden başlat"
+            return true
+        }
+
+        for ((buttonText, bounds) in candidates) {
+
+            // Yeşil buton doğrulanmadan dokunma yapılmaz.
+
+            if (!isGreenButton(bitmap, bounds)) {
+                Log.d(
+                    "GolBot",
+                    "Buton bulundu ama yeşil doğrulanmadı: $buttonText"
+                )
+                continue
+            }
+
+            if (
+                buttonText == lastTapText &&
+                now - lastTapTime < 4000L
+            ) {
+                status = "Menü: Aynı seçeneğe tekrar basılmıyor"
+                return true
+            }
+
+            val centerX =
+                (bounds.left + bounds.right) / 2f
+
+            val centerY =
+                (bounds.top + bounds.bottom) / 2f
+
+            val point = mapScreenshotPointToScreen(
+                centerX,
+                centerY,
+                bitmap.width,
+                bitmap.height
+            )
+
+            if (point == null) {
+                status = "Menü: Ekran koordinatı doğrulanamadı"
+                return true
+            }
+
+            status = "Menü seçeneği tıklanıyor: $buttonText"
+
+            Log.d(
+                "GolBot",
+                "Menü butonu: $buttonText - " +
+                    "${point.x.toInt()},${point.y.toInt()}"
+            )
+
+            val accepted = tap(point.x, point.y)
+
+            if (accepted) {
+                lastMenuTapTime = now
+                lastTapTime = now
+                lastTapText = buttonText
+                menuTapCount++
+
+                status = "Menü tıklandı: $buttonText"
+
+                Log.d("GolBot", status)
+            } else {
+                status = "Menü dokunması gönderilemedi"
+                Log.e("GolBot", status)
+            }
+
+            return true
+        }
+
+        return false
+    }
+
+    // YEŞİL BUTON RENK DOĞRULAMASI
+
+    private fun isGreenButton(
+        bitmap: Bitmap,
+        bounds: android.graphics.Rect
+    ): Boolean {
+
+        val centerX = (bounds.left + bounds.right) / 2
+        val centerY = (bounds.top + bounds.bottom) / 2
+
+        // OCR yazısının çevresindeki buton alanını tara.
+
+        val halfWidth = max(
+            45,
+            bounds.width() * 2
+        )
+
+        val halfHeight = max(
+            22,
+            bounds.height() * 2
+        )
+
+        val left = (centerX - halfWidth)
+            .coerceIn(0, bitmap.width - 1)
+
+        val right = (centerX + halfWidth)
+            .coerceIn(left + 1, bitmap.width)
+
+        val top = (centerY - halfHeight)
+            .coerceIn(0, bitmap.height - 1)
+
+        val bottom = (centerY + halfHeight)
+            .coerceIn(top + 1, bitmap.height)
+
+        var greenPixels = 0
+        var checkedPixels = 0
+
+        val stepX = max(1, (right - left) / 30)
+        val stepY = max(1, (bottom - top) / 20)
+
+        for (y in top until bottom step stepY) {
+            for (x in left until right step stepX) {
+
+                val pixel = bitmap.getPixel(x, y)
+
+                val red = Color.red(pixel)
+                val green = Color.green(pixel)
+                val blue = Color.blue(pixel)
+
+                if (
+                    green > 65 &&
+                    green > red * 1.15 &&
+                    green > blue * 1.10
+                ) {
+                    greenPixels++
+                }
+
+                checkedPixels++
+            }
+        }
+
+        if (checkedPixels == 0) return false
+
+        val ratio =
+            greenPixels.toDouble() / checkedPixels
+
+        Log.d(
+            "GolBot",
+            "Yeşil buton kontrolü: $ratio"
+        )
+
+        return ratio >= 0.12
+    }
+
+    // SADECE İZİN VERİLEN MENÜ SEÇENEKLERİ
+
+    private fun allowedButton(text: String): String? {
+
+        // GO TO THE CITY, CITY, SHOP ve benzeri
+        // seçenekler bilerek bu listede bulunmuyor.
+
+        val allowed = listOf(
+            "CONTINUE",
+            "CONTINUE MATCH",
+            "PLAY ON",
+            "NEXT MATCH",
+            "RESUME MATCH",
+            "PLAY MATCH",
+            "START MATCH",
+            "NEXT DAY",
+            "END THE DAY",
+            "ACCEPT THE GOAL",
+            "RESUME",
+            "PROCEED",
+            "DONE",
+            "CLAIM"
+        )
+
+        return allowed.firstOrNull {
+            it == text
+        }
+    }
+
+    // ŞUT TALİMATI
 
     private fun isExplicitShotInstruction(text: String): Boolean {
         val t = normalize(text)
@@ -341,7 +586,7 @@ class TouchService : AccessibilityService() {
         shotInstructionMisses = 0
     }
 
-    // OTO ŞUT KARAR MEKANİZMASI
+    // OTO ŞUT
 
     private fun processAutoShot(visual: VisualAnalysis?) {
 
@@ -355,7 +600,6 @@ class TouchService : AccessibilityService() {
             return
         }
 
-        // Hem kale hem kaleci adayı bulunmalı.
         if (
             visual.likelyGoalRegion == null ||
             visual.likelyKeeperRegion == null ||
@@ -409,39 +653,28 @@ class TouchService : AccessibilityService() {
             return
         }
 
-        val screenPoint = mapScreenshotPointToScreen(
+        val point = mapScreenshotPointToScreen(
             targetX,
             targetY,
             visual.screenshotWidth,
             visual.screenshotHeight
         )
 
-        if (screenPoint == null) {
+        if (point == null) {
             status = "Oto şut: Ekran koordinatı doğrulanamadı"
-            Log.w("GolBot", status)
             return
         }
 
-        // Aynı talimatın tekrar tekrar ateş etmesini engelle.
         shotTriggeredForInstruction = true
         lastAutoShotTime = now
 
-        status =
-            "Oto şut gönderiliyor: " +
-                "${screenPoint.x.toInt()}," +
-                "${screenPoint.y.toInt()}"
+        status = "Oto şut gönderiliyor"
 
-        Log.d("GolBot", status)
-
-        val accepted = tap(
-            screenPoint.x,
-            screenPoint.y
-        )
+        val accepted = tap(point.x, point.y)
 
         if (!accepted) {
             shotTriggeredForInstruction = false
             status = "Oto şut: Dokunma gönderilemedi"
-            Log.e("GolBot", status)
         }
     }
 
@@ -779,7 +1012,6 @@ class TouchService : AccessibilityService() {
                 return null
             }
 
-            // Farklı en-boy oranlarında yanlış koordinata dokunma.
             val screenshotRatio =
                 screenshotWidth.toFloat() / screenshotHeight
 
@@ -965,61 +1197,7 @@ class TouchService : AccessibilityService() {
         }
     }
 
-    // MENÜ ANALİZİ
-
-    private fun analyzeMenu(text: String) {
-
-        val candidates = text
-            .lines()
-            .map { normalize(it) }
-            .filter { it.isNotBlank() }
-
-        val selected = candidates.firstNotNullOfOrNull {
-            allowedButton(it)
-        }
-
-        if (selected == null) {
-            status = "Menü seçeneği bekleniyor"
-            return
-        }
-
-        val now = System.currentTimeMillis()
-
-        if (
-            selected == lastTapText &&
-            now - lastTapTime < 6000L
-        ) {
-            status = "Menü seçeneği bekleniyor"
-            return
-        }
-
-        status = "Menü metni algılandı: $selected"
-
-        Log.d("GolBot", status)
-    }
-
-    private fun allowedButton(text: String): String? {
-
-        val allowed = listOf(
-            "END THE DAY",
-            "NEXT DAY",
-            "NEXT MATCH",
-            "RESUME MATCH",
-            "PLAY MATCH",
-            "START MATCH",
-            "ACCEPT THE GOAL",
-            "PLAY ON",
-            "CONTINUE MATCH",
-            "CONTINUE",
-            "RESUME",
-            "START",
-            "DONE",
-            "PROCEED",
-            "CLAIM"
-        )
-
-        return allowed.firstOrNull { it == text }
-    }
+    // METİN NORMALLEŞTİRME
 
     private fun normalize(value: String): String {
         return value.uppercase()
@@ -1027,6 +1205,8 @@ class TouchService : AccessibilityService() {
             .replace(Regex("\\s+"), " ")
             .trim()
     }
+
+    // SAHA ALGILAMA
 
     private fun looksLikePitch(bitmap: Bitmap): Boolean {
 
@@ -1065,7 +1245,7 @@ class TouchService : AccessibilityService() {
             checkedPixels > 0.20f
     }
 
-    // GERÇEK DOKUNMA
+    // GERÇEK DOKUNMA GÖNDERİMİ
 
     private fun tap(x: Float, y: Float): Boolean {
 
@@ -1095,9 +1275,8 @@ class TouchService : AccessibilityService() {
                 ) {
                     Log.d(
                         "GolBot",
-                        "Oto şut dokunması tamamlandı"
+                        "Dokunma tamamlandı"
                     )
-                    status = "Oto şut dokunması tamamlandı"
                 }
 
                 override fun onCancelled(
@@ -1105,9 +1284,8 @@ class TouchService : AccessibilityService() {
                 ) {
                     Log.e(
                         "GolBot",
-                        "Oto şut dokunması iptal edildi"
+                        "Dokunma iptal edildi"
                     )
-                    status = "Oto şut dokunması iptal edildi"
                 }
             },
             null
