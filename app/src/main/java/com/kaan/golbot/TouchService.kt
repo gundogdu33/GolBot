@@ -54,16 +54,17 @@ class TouchService : AccessibilityService() {
         UNKNOWN
     }
 
+    private data class VisualAnalysis(
+        val greenRatio: Double,
+        val whiteCandidates: Int,
+        val goalCandidates: Int,
+        val likelyGoalRegion: Rect?
+    )
+
     private data class GameDecision(
         val type: PositionType,
         val instruction: String,
         val action: String
-    )
-
-    private data class VisualAnalysis(
-        val greenRatio: Double,
-        val whiteCandidates: Int,
-        val likelyGoalRegion: Rect?
     )
 
     private val handler = Handler(Looper.getMainLooper())
@@ -242,6 +243,8 @@ class TouchService : AccessibilityService() {
                         if (visual != null) {
                             append(" | Beyaz aday: ")
                             append(visual.whiteCandidates)
+                            append(" | Kale adayı: ")
+                            append(visual.goalCandidates)
                         }
 
                         append(" | Talimat bekleniyor")
@@ -355,26 +358,40 @@ class TouchService : AccessibilityService() {
                 rect
             }
 
-            val largestCandidate =
-                candidates.maxByOrNull {
+            // Kale olabilecek bölgeleri filtrele.
+            val goalCandidates = candidates.filter { rect ->
+
+                val ratio =
+                    rect.width.toDouble() / rect.height
+
+                rect.width >= bitmap.width * 0.035 &&
+                rect.height >= bitmap.height * 0.012 &&
+                ratio in 1.15..8.0 &&
+                rect.x + rect.width / 2 in
+                    (bitmap.width * 0.10).toInt()..
+                    (bitmap.width * 0.90).toInt()
+            }
+
+            val likelyGoal =
+                goalCandidates.maxByOrNull {
                     it.width.toLong() * it.height.toLong()
                 }
-
-            val result = VisualAnalysis(
-                greenRatio = greenRatio,
-                whiteCandidates = candidates.size,
-                likelyGoalRegion = largestCandidate
-            )
 
             Log.d(
                 "GolBot",
                 "Görüntü analizi: " +
                     "Yeşil=${"%.2f".format(greenRatio)}, " +
                     "Beyaz aday=${candidates.size}, " +
-                    "Üst bölge=${largestCandidate?.toString()}"
+                    "Kale adayı=${goalCandidates.size}, " +
+                    "Bölge=${likelyGoal?.toString()}"
             )
 
-            return result
+            return VisualAnalysis(
+                greenRatio = greenRatio,
+                whiteCandidates = candidates.size,
+                goalCandidates = goalCandidates.size,
+                likelyGoalRegion = likelyGoal
+            )
 
         } catch (e: Exception) {
             Log.e("GolBot", "OpenCV analiz hatası", e)
@@ -512,6 +529,8 @@ class TouchService : AccessibilityService() {
             if (visual != null) {
                 append(" | Beyaz aday: ")
                 append(visual.whiteCandidates)
+                append(" | Kale adayı: ")
+                append(visual.goalCandidates)
             }
         }
 
