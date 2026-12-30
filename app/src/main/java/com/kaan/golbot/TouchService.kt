@@ -58,7 +58,11 @@ class TouchService : AccessibilityService() {
         val greenRatio: Double,
         val whiteCandidates: Int,
         val goalCandidates: Int,
-        val likelyGoalRegion: Rect?
+        val keeperCandidates: Int,
+        val likelyGoalRegion: Rect?,
+        val likelyKeeperRegion: Rect?,
+        val shotTargetX: Float?,
+        val shotTargetY: Float?
     )
 
     private data class GameDecision(
@@ -129,7 +133,6 @@ class TouchService : AccessibilityService() {
         handler.removeCallbacks(loopRunnable)
 
         status = "GolBot çalışıyor"
-
         handler.post(loopRunnable)
 
         Log.d("GolBot", "Bot başlatıldı")
@@ -243,8 +246,12 @@ class TouchService : AccessibilityService() {
                         if (visual != null) {
                             append(" | Beyaz aday: ")
                             append(visual.whiteCandidates)
+
                             append(" | Kale adayı: ")
                             append(visual.goalCandidates)
+
+                            append(" | Kaleci adayı: ")
+                            append(visual.keeperCandidates)
                         }
 
                         append(" | Talimat bekleniyor")
@@ -276,9 +283,16 @@ class TouchService : AccessibilityService() {
         val greenMask = Mat()
         val whiteMask = Mat()
         val upperWhiteMask = Mat()
+        val personMask = Mat()
+        val notGreenMask = Mat()
+        val notWhiteMask = Mat()
         val hierarchy = Mat()
 
         val contours = ArrayList<MatOfPoint>()
+        val keeperContours = ArrayList<MatOfPoint>()
+
+        var goalRegion: Mat? = null
+        val keeperHierarchy = Mat()
 
         try {
             Utils.bitmapToMat(bitmap, rgba)
@@ -310,7 +324,7 @@ class TouchService : AccessibilityService() {
                     0.0
                 }
 
-            // Beyaz alanları ayır.
+            // Beyaz kale ve çizgi adayları.
             Core.inRange(
                 hsv,
                 Scalar(0.0, 0.0, 170.0),
@@ -318,7 +332,6 @@ class TouchService : AccessibilityService() {
                 whiteMask
             )
 
-            // Üst bölümdeki beyaz bölgeleri incele.
             val upperHeight =
                 (whiteMask.rows() * 0.80).toInt()
                     .coerceAtLeast(1)
@@ -372,25 +385,159 @@ class TouchService : AccessibilityService() {
                     (bitmap.width * 0.90).toInt()
             }
 
-            val likelyGoal =
-                goalCandidates.maxByOrNull {
+            val goal = goalCandidates.maxByOrNull {
+                it.width.toLong() * it.height.toLong()
+            }
+
+            var keeper: Rect? = null
+            var targetX: Float? = null
+            var targetY: Float? = null
+            var keeperCount = 0
+
+            if (goal != null) {
+
+                // Kaleci adayı olabilecek renkli alanları bul.
+                Core.inRange(
+                    hsv,
+                    Scalar(0.0, 45.0, 35.0),
+                    Scalar(180.0, 255.0, 245.0),
+                    personMask
+                )
+
+                // Yeşil saha ve beyaz çizgileri çıkar.
+                Core.bitwise_not(
+                    greenMask,
+                    notGreenMask
+                )
+
+                Core.bitwise_and(
+                    personMask,
+                    notGreenMask,
+                    personMask
+                )
+
+                Core.bitwise_not(
+                    whiteMask,
+                    notWhiteMask
+                )
+
+                Core.bitwise_and(
+                    personMask,
+                    notWhiteMask,
+                    personMask
+                )
+
+                val left =
+                    goal.x.coerceIn(0, bitmap.width - 1)
+
+                val top =
+                    goal.y.coerceIn(0, bitmap.height - 1)
+
+                val right =
+                    (goal.x + goal.width)
+                        .coerceIn(left + 1, bitmap.width)
+
+                val bottom =
+                    (goal.y + goal.height)
+                        .coerceIn(top + 1, bitmap.height)
+
+                val safeRect = Rect(
+                    left,
+                    top,
+                    right - left,
+                    bottom - top
+                )
+
+                goalRegion = personMask.submat(safeRect)
+
+                Imgproc.findContours(
+                    goalRegion,
+                    keeperContours,
+                    keeperHierarchy,
+                    Imgproc.RETR_EXTERNAL,
+                    Imgproc.CHAIN_APPROX_SIMPLE
+                )
+
+                val possibleKeepers =
+                    keeperContours.mapNotNull { contour ->
+
+                        val area = Imgproc.contourArea(contour)
+
+                        if (area < 20.0) {
+                            return@mapNotNull null
+                        }
+
+                        val rect =
+                            Imgproc.boundingRect(contour)
+
+                        val ratio =
+                            rect.width.toDouble() / rect.height
+
+                        if (
+                            rect.height < goal.height * 0.10 ||
+                            ratio !in 0.20..1.50
+                        ) {
+                            return@mapNotNull null
+                        }
+
+                        Rect(
+                            rect.x + safeRect.x,
+                            rect.y + safeRect.y,
+                            rect.width,
+                            rect.height
+                        )
+                    }
+
+                keeperCount = possibleKeepers.size
+
+                keeper = possibleKeepers.maxByOrNull {
                     it.width.toLong() * it.height.toLong()
                 }
 
+                // Kaleci adayı varsa ters tarafa hedef hesapla.
+                if (keeper != null) {
+
+                    val goalCenter =
+                        goal.x + goal.width / 2.0
+
+                    val keeperCenter =
+                        keeper!!.x + keeper!!.width / 2.0
+
+                    val targetRatio =
+                        if (keeperCenter < goalCenter) {
+                            0.75
+                        } else {
+                            0.25
+                        }
+
+                    targetX = (
+                        goal.x + goal.width * targetRatio
+                    ).toFloat()
+
+                    targetY = (
+                        goal.y + goal.height * 0.50
+                    ).toFloat()
+                }
+            }
+
             Log.d(
                 "GolBot",
-                "Görüntü analizi: " +
-                    "Yeşil=${"%.2f".format(greenRatio)}, " +
-                    "Beyaz aday=${candidates.size}, " +
-                    "Kale adayı=${goalCandidates.size}, " +
-                    "Bölge=${likelyGoal?.toString()}"
+                "Görüntü: Yeşil=$greenRatio, " +
+                    "Beyaz=${candidates.size}, " +
+                    "Kale=${goalCandidates.size}, " +
+                    "Kaleci=$keeperCount, " +
+                    "Hedef=$targetX,$targetY"
             )
 
             return VisualAnalysis(
                 greenRatio = greenRatio,
                 whiteCandidates = candidates.size,
                 goalCandidates = goalCandidates.size,
-                likelyGoalRegion = likelyGoal
+                keeperCandidates = keeperCount,
+                likelyGoalRegion = goal,
+                likelyKeeperRegion = keeper,
+                shotTargetX = targetX,
+                shotTargetY = targetY
             )
 
         } catch (e: Exception) {
@@ -398,14 +545,24 @@ class TouchService : AccessibilityService() {
             return null
 
         } finally {
+            goalRegion?.release()
+
             rgba.release()
             hsv.release()
             greenMask.release()
             whiteMask.release()
             upperWhiteMask.release()
+            personMask.release()
+            notGreenMask.release()
+            notWhiteMask.release()
             hierarchy.release()
+            keeperHierarchy.release()
 
             contours.forEach {
+                it.release()
+            }
+
+            keeperContours.forEach {
                 it.release()
             }
         }
@@ -527,10 +684,20 @@ class TouchService : AccessibilityService() {
             append(decision.action)
 
             if (visual != null) {
-                append(" | Beyaz aday: ")
-                append(visual.whiteCandidates)
-                append(" | Kale adayı: ")
+                append(" | Kale: ")
                 append(visual.goalCandidates)
+
+                append(" | Kaleci adayı: ")
+                append(visual.keeperCandidates)
+
+                if (visual.shotTargetX != null) {
+                    append(" | Hedef: ")
+                    append(visual.shotTargetX.toInt())
+                    append(",")
+                    append(visual.shotTargetY?.toInt())
+                } else {
+                    append(" | Şut hedefi bekleniyor")
+                }
             }
         }
 
