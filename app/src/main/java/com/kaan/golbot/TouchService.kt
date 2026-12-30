@@ -31,7 +31,6 @@ import org.opencv.imgproc.Imgproc
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 class TouchService : AccessibilityService() {
 
@@ -56,6 +55,7 @@ class TouchService : AccessibilityService() {
         CONTROL,
         TIMING,
         RUN,
+        RESULT,
         UNKNOWN
     }
 
@@ -105,7 +105,7 @@ class TouchService : AccessibilityService() {
     private var lastTapTime = 0L
     private var lastDecision = ""
 
-    // MENÜ OTOMASYONU
+    // Menü güvenliği
 
     private var lastMenuTapTime = 0L
     private var menuTapCount = 0
@@ -113,19 +113,22 @@ class TouchService : AccessibilityService() {
     private val menuTapCooldown = 2200L
     private val maximumMenuTaps = 12
 
-    // OTO ŞUT GÜVENLİK DURUMU
+    // Hareket güvenliği
 
     private var stableShotFrames = 0
     private var previousTargetX: Float? = null
     private var previousTargetY: Float? = null
 
-    private var shotTriggeredForInstruction = false
-    private var shotInstructionMisses = 0
-    private var lastAutoShotTime = 0L
+    private var actionTriggered = false
+    private var instructionMisses = 0
+    private var lastAutoActionTime = 0L
 
     private val requiredStableFrames = 3
     private val targetStabilityLimit = 24f
-    private val autoShotCooldown = 5000L
+    private val autoActionCooldown = 5000L
+
+    private var lastDribbleTime = 0L
+    private val dribbleCooldown = 4500L
 
     private val loopRunnable = object : Runnable {
         override fun run() {
@@ -166,11 +169,14 @@ class TouchService : AccessibilityService() {
         if (instance !== this) return
 
         isRunning = true
-        resetShotTracking()
+
+        resetActionTracking()
 
         lastMenuTapTime = 0L
         menuTapCount = 0
         lastTapText = ""
+        lastDecision = ""
+        lastDribbleTime = 0L
 
         handler.removeCallbacks(loopRunnable)
 
@@ -182,8 +188,9 @@ class TouchService : AccessibilityService() {
 
     fun stopBot() {
         isRunning = false
+
         handler.removeCallbacks(loopRunnable)
-        resetShotTracking()
+        resetActionTracking()
 
         status = "GolBot durduruldu"
     }
@@ -250,7 +257,7 @@ class TouchService : AccessibilityService() {
         }
     }
 
-    // EKRAN ANALİZİ VE KARAR SIRASI
+    // ANA KARAR MOTORU
 
     private fun analyzeScreen(bitmap: Bitmap) {
 
@@ -279,36 +286,91 @@ class TouchService : AccessibilityService() {
                     return@addOnSuccessListener
                 }
 
-                // 1. ÖNCE MENÜ VE YEŞİL DEVAM BUTONU
-                // Saha algılansa bile menü kontrolü atlanmaz.
+                val text = normalize(result.text)
+
+                // 1. MENÜ KONTROLÜ
 
                 if (analyzeMenu(result, bitmap)) {
                     return@addOnSuccessListener
                 }
 
-                // 2. OYUN TALİMATINI ANALİZ ET
+                // 2. POZİSYON TANIMA
 
-                val decision = analyzeGameDecision(result.text)
-
-                if (
-                    decision?.type == PositionType.NORMAL_SHOT &&
-                    isExplicitShotInstruction(result.text)
-                ) {
-                    processAutoShot(visual)
-                    showDecision(decision, visual)
-                    return@addOnSuccessListener
-                } else {
-                    registerShotInstructionMiss()
-                }
-
-                // 3. DİĞER POZİSYON TALİMATLARI
+                val decision = analyzeGameDecision(text)
 
                 if (decision != null) {
-                    showDecision(decision, visual)
-                    return@addOnSuccessListener
+
+                    when (decision.type) {
+
+                        PositionType.DRIBBLE -> {
+                            processDribble(bitmap, text)
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.NORMAL_SHOT,
+                        PositionType.PENALTY,
+                        PositionType.FREE_KICK -> {
+
+                            if (isExplicitShotInstruction(text)) {
+                                processAutoShot(visual)
+                            } else {
+                                registerInstructionMiss()
+                            }
+
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.BICYCLE_KICK -> {
+                            status =
+                                "Rövaşata: Zamanlama göstergesi analiz edilmeli"
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.PASS -> {
+                            status =
+                                "Pas: Takım arkadaşı konumu bekleniyor"
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.CONTROL -> {
+                            status =
+                                "Top kontrolü: Hareket talimatı bekleniyor"
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.TIMING -> {
+                            status =
+                                "Zamanlama: Gösterge analiz edilmeli"
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.RUN -> {
+                            status =
+                                "Koşu: İlerleme yönü analiz edilmeli"
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        PositionType.RESULT -> {
+                            status =
+                                "Pozisyon sonucu algılandı"
+                            showDecision(decision, visual)
+                            return@addOnSuccessListener
+                        }
+
+                        else -> Unit
+                    }
+                } else {
+                    registerInstructionMiss()
                 }
 
-                // 4. SAHA ALGILANDIYSA DURUMU BİLDİR
+                // 3. SAHA ALGILAMA
 
                 if (pitchDetected) {
                     status = buildString {
@@ -318,10 +380,10 @@ class TouchService : AccessibilityService() {
                             append(" | Beyaz aday: ")
                             append(visual.whiteCandidates)
 
-                            append(" | Kale adayı: ")
+                            append(" | Kale: ")
                             append(visual.goalCandidates)
 
-                            append(" | Kaleci adayı: ")
+                            append(" | Kaleci: ")
                             append(visual.keeperCandidates)
                         }
 
@@ -343,14 +405,15 @@ class TouchService : AccessibilityService() {
             }
     }
 
-    // GÜVENLİ MENÜ TANIMA VE TIKLAMA
+    // MENÜ OTOMASYONU
 
     private fun analyzeMenu(
         result: Text,
         bitmap: Bitmap
     ): Boolean {
 
-        val candidates = mutableListOf<Pair<String, android.graphics.Rect>>()
+        val candidates =
+            mutableListOf<Pair<String, android.graphics.Rect>>()
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
@@ -363,16 +426,12 @@ class TouchService : AccessibilityService() {
                 val allowed = allowedButton(normalized)
 
                 if (allowed != null) {
-                    candidates.add(
-                        Pair(allowed, bounds)
-                    )
+                    candidates.add(Pair(allowed, bounds))
                 }
             }
         }
 
-        if (candidates.isEmpty()) {
-            return false
-        }
+        if (candidates.isEmpty()) return false
 
         val now = System.currentTimeMillis()
 
@@ -388,12 +447,10 @@ class TouchService : AccessibilityService() {
 
         for ((buttonText, bounds) in candidates) {
 
-            // Yeşil buton doğrulanmadan dokunma yapılmaz.
-
             if (!isGreenButton(bitmap, bounds)) {
                 Log.d(
                     "GolBot",
-                    "Buton bulundu ama yeşil doğrulanmadı: $buttonText"
+                    "Yeşil buton doğrulanmadı: $buttonText"
                 )
                 continue
             }
@@ -420,17 +477,11 @@ class TouchService : AccessibilityService() {
             )
 
             if (point == null) {
-                status = "Menü: Ekran koordinatı doğrulanamadı"
+                status = "Menü: Koordinat doğrulanamadı"
                 return true
             }
 
-            status = "Menü seçeneği tıklanıyor: $buttonText"
-
-            Log.d(
-                "GolBot",
-                "Menü butonu: $buttonText - " +
-                    "${point.x.toInt()},${point.y.toInt()}"
-            )
+            status = "Menü tıklanıyor: $buttonText"
 
             val accepted = tap(point.x, point.y)
 
@@ -445,7 +496,6 @@ class TouchService : AccessibilityService() {
                 Log.d("GolBot", status)
             } else {
                 status = "Menü dokunması gönderilemedi"
-                Log.e("GolBot", status)
             }
 
             return true
@@ -453,8 +503,6 @@ class TouchService : AccessibilityService() {
 
         return false
     }
-
-    // YEŞİL BUTON RENK DOĞRULAMASI
 
     private fun isGreenButton(
         bitmap: Bitmap,
@@ -464,17 +512,8 @@ class TouchService : AccessibilityService() {
         val centerX = (bounds.left + bounds.right) / 2
         val centerY = (bounds.top + bounds.bottom) / 2
 
-        // OCR yazısının çevresindeki buton alanını tara.
-
-        val halfWidth = max(
-            45,
-            bounds.width() * 2
-        )
-
-        val halfHeight = max(
-            22,
-            bounds.height() * 2
-        )
+        val halfWidth = max(45, bounds.width() * 2)
+        val halfHeight = max(22, bounds.height() * 2)
 
         val left = (centerX - halfWidth)
             .coerceIn(0, bitmap.width - 1)
@@ -517,23 +556,13 @@ class TouchService : AccessibilityService() {
 
         if (checkedPixels == 0) return false
 
-        val ratio =
-            greenPixels.toDouble() / checkedPixels
-
-        Log.d(
-            "GolBot",
-            "Yeşil buton kontrolü: $ratio"
-        )
-
-        return ratio >= 0.12
+        return greenPixels.toDouble() / checkedPixels >= 0.12
     }
-
-    // SADECE İZİN VERİLEN MENÜ SEÇENEKLERİ
 
     private fun allowedButton(text: String): String? {
 
-        // GO TO THE CITY, CITY, SHOP ve benzeri
-        // seçenekler bilerek bu listede bulunmuyor.
+        // Şehir, mağaza ve altın harcama seçenekleri
+        // özellikle izin listesine alınmamıştır.
 
         val allowed = listOf(
             "CONTINUE",
@@ -548,55 +577,143 @@ class TouchService : AccessibilityService() {
             "ACCEPT THE GOAL",
             "RESUME",
             "PROCEED",
-            "DONE",
-            "CLAIM"
+            "DONE"
         )
 
-        return allowed.firstOrNull {
-            it == text
+        return allowed.firstOrNull { it == text }
+    }
+
+    // POZİSYON TANIMA
+
+    private fun analyzeGameDecision(
+        text: String
+    ): GameDecision? {
+
+        val t = text
+
+        return when {
+
+            t.contains("YOU MISSED IT") ||
+                t.contains("YOU KICKED THIN AIR") ||
+                t.contains("YOU LOST THE BALL") ->
+
+                GameDecision(
+                    PositionType.RESULT,
+                    "Başarısız pozisyon",
+                    "Sonuç ekranı algılandı"
+                )
+
+            t.contains("BICYCLE KICK") ||
+                t.contains("OVERHEAD KICK") ->
+
+                GameDecision(
+                    PositionType.BICYCLE_KICK,
+                    "Rövaşata",
+                    "Zamanlama göstergesi gerekli"
+                )
+
+            t.contains("PENALTY") ->
+
+                GameDecision(
+                    PositionType.PENALTY,
+                    "Penaltı",
+                    "Kaleci ve kale analizi gerekli"
+                )
+
+            t.contains("FREE KICK") ->
+
+                GameDecision(
+                    PositionType.FREE_KICK,
+                    "Frikik",
+                    "Baraj ve kaleci analizi gerekli"
+                )
+
+            t.contains("HOLD AND DRAG LEFT OR RIGHT") ||
+                t.contains("BEAT YOUR MAN") ||
+                t.contains("BEAT THE DEFENDER") ||
+                t.contains("DRIBBLE") ->
+
+                GameDecision(
+                    PositionType.DRIBBLE,
+                    "Çalım",
+                    "Boş alan analizi gerekli"
+                )
+
+            t.contains("TAKE THE PASS AND SHOOT") ||
+                t.contains("PASS TO YOUR TEAMMATE") ->
+
+                GameDecision(
+                    PositionType.PASS,
+                    "Pas",
+                    "Takım arkadaşı konumu gerekli"
+                )
+
+            t.contains("CONTROL IT") ||
+                t.contains("CONTROL THE BALL") ->
+
+                GameDecision(
+                    PositionType.CONTROL,
+                    "Top kontrolü",
+                    "Kontrol hareketi gerekli"
+                )
+
+            t.contains("TIMING") ||
+                t.contains("TIME IT") ->
+
+                GameDecision(
+                    PositionType.TIMING,
+                    "Zamanlama",
+                    "Gösterge analizi gerekli"
+                )
+
+            t.contains("RUN WITH IT") ->
+
+                GameDecision(
+                    PositionType.RUN,
+                    "Topla ilerle",
+                    "İlerleme yönü gerekli"
+                )
+
+            t.contains("SWIPE TOWARDS GOAL") ||
+                t.contains("TAP WHERE YOU WANT TO SHOOT") ||
+                t.contains("TAKE THE SHOT") ||
+                t.contains("FINISH IT") ||
+                t.contains("HIT THE BACK OF THE NET") ->
+
+                GameDecision(
+                    PositionType.NORMAL_SHOT,
+                    "Normal şut",
+                    "Kale ve kaleci analizi gerekli"
+                )
+
+            else -> null
         }
     }
 
     // ŞUT TALİMATI
 
     private fun isExplicitShotInstruction(text: String): Boolean {
-        val t = normalize(text)
 
-        return t.contains("SWIPE TOWARDS GOAL") ||
-            t.contains("TAP WHERE YOU WANT TO SHOOT") ||
-            t.contains("OR TAP WHERE YOU WANT TO SHOOT") ||
-            t.contains("TAKE THE SHOT") ||
-            t.contains("FINISH IT") ||
-            t.contains("HIT THE BACK OF THE NET")
+        return text.contains("SWIPE TOWARDS GOAL") ||
+            text.contains("SWIPE TOWARD THE GOAL") ||
+            text.contains("TAP WHERE YOU WANT TO SHOOT") ||
+            text.contains("OR TAP WHERE YOU WANT TO SHOOT") ||
+            text.contains("TAKE THE SHOT") ||
+            text.contains("FINISH IT") ||
+            text.contains("HIT THE BACK OF THE NET")
     }
 
-    private fun registerShotInstructionMiss() {
-        shotInstructionMisses++
-
-        if (shotInstructionMisses >= 3) {
-            resetShotTracking()
-        }
-    }
-
-    private fun resetShotTracking() {
-        stableShotFrames = 0
-        previousTargetX = null
-        previousTargetY = null
-        shotTriggeredForInstruction = false
-        shotInstructionMisses = 0
-    }
-
-    // OTO ŞUT
+    // ŞUT VE KALE HEDEFİ
 
     private fun processAutoShot(visual: VisualAnalysis?) {
 
-        shotInstructionMisses = 0
+        instructionMisses = 0
 
         if (!isRunning) return
 
         if (visual == null) {
             resetStableTarget()
-            status = "Oto şut: Görsel analiz bekleniyor"
+            status = "Şut: Görsel analiz bekleniyor"
             return
         }
 
@@ -608,7 +725,7 @@ class TouchService : AccessibilityService() {
             visual.shotTargetY == null
         ) {
             resetStableTarget()
-            status = "Oto şut: Kale/kaleci doğrulanamadı"
+            status = "Şut: Kale veya kaleci doğrulanamadı"
             return
         }
 
@@ -621,35 +738,36 @@ class TouchService : AccessibilityService() {
         if (oldX == null || oldY == null) {
             stableShotFrames = 1
         } else {
-            val movement = abs(targetX - oldX) +
-                abs(targetY - oldY)
+            val movement =
+                abs(targetX - oldX) + abs(targetY - oldY)
 
-            if (movement <= targetStabilityLimit) {
-                stableShotFrames++
-            } else {
-                stableShotFrames = 1
-            }
+            stableShotFrames =
+                if (movement <= targetStabilityLimit) {
+                    stableShotFrames + 1
+                } else {
+                    1
+                }
         }
 
         previousTargetX = targetX
         previousTargetY = targetY
 
-        if (shotTriggeredForInstruction) {
-            status = "Oto şut: Bu talimat için şut zaten gönderildi"
+        if (actionTriggered) {
+            status = "Şut: Bu talimat için hareket gönderildi"
             return
         }
 
         if (stableShotFrames < requiredStableFrames) {
             status =
-                "Oto şut: Hedef doğrulanıyor " +
+                "Şut hedefi doğrulanıyor " +
                     "$stableShotFrames/$requiredStableFrames"
             return
         }
 
         val now = System.currentTimeMillis()
 
-        if (now - lastAutoShotTime < autoShotCooldown) {
-            status = "Oto şut: Güvenlik bekleme süresi"
+        if (now - lastAutoActionTime < autoActionCooldown) {
+            status = "Şut: Güvenlik bekleme süresi"
             return
         }
 
@@ -661,21 +779,212 @@ class TouchService : AccessibilityService() {
         )
 
         if (point == null) {
-            status = "Oto şut: Ekran koordinatı doğrulanamadı"
+            status = "Şut: Koordinat doğrulanamadı"
             return
         }
 
-        shotTriggeredForInstruction = true
-        lastAutoShotTime = now
+        actionTriggered = true
+        lastAutoActionTime = now
 
-        status = "Oto şut gönderiliyor"
+        status = "Şut dokunuşu gönderiliyor"
 
-        val accepted = tap(point.x, point.y)
+        if (!tap(point.x, point.y)) {
+            actionTriggered = false
+            status = "Şut dokunuşu gönderilemedi"
+        }
+    }
+
+    // ÇALIM KARAR MOTORU
+
+    private fun processDribble(
+        bitmap: Bitmap,
+        text: String
+    ) {
+
+        if (!isRunning || actionTriggered) return
+
+        val now = System.currentTimeMillis()
+
+        if (now - lastDribbleTime < dribbleCooldown) {
+            status = "Çalım: Bekleme süresi"
+            return
+        }
+
+        // Oyun yönü açıkça belirtmişse yalnızca o yönü kullan.
+        // Aksi hâlde iki taraftaki saha boşluğunu karşılaştır.
+
+        val direction = when {
+
+            text.contains("SWIPE LEFT") -> -1
+
+            text.contains("SWIPE RIGHT") -> 1
+
+            text.contains("DRAG LEFT") -> -1
+
+            text.contains("DRAG RIGHT") -> 1
+
+            else -> chooseDribbleDirection(bitmap)
+        }
+
+        if (direction == 0) {
+            status = "Çalım: Güvenilir boş alan bulunamadı"
+            return
+        }
+
+        val centerX = bitmap.width / 2f
+        val centerY = bitmap.height * 0.70f
+
+        val startX = centerX
+        val endX = centerX + direction * bitmap.width * 0.22f
+
+        val pointStart = mapScreenshotPointToScreen(
+            startX,
+            centerY,
+            bitmap.width,
+            bitmap.height
+        )
+
+        val pointEnd = mapScreenshotPointToScreen(
+            endX,
+            centerY,
+            bitmap.width,
+            bitmap.height
+        )
+
+        if (pointStart == null || pointEnd == null) {
+            status = "Çalım: Koordinat doğrulanamadı"
+            return
+        }
+
+        actionTriggered = true
+        lastDribbleTime = now
+
+        status = if (direction > 0) {
+            "Çalım: Sağa kaydırılıyor"
+        } else {
+            "Çalım: Sola kaydırılıyor"
+        }
+
+        val accepted = swipe(
+            pointStart.x,
+            pointStart.y,
+            pointEnd.x,
+            pointEnd.y,
+            550L
+        )
 
         if (!accepted) {
-            shotTriggeredForInstruction = false
-            status = "Oto şut: Dokunma gönderilemedi"
+            actionTriggered = false
+            status = "Çalım hareketi gönderilemedi"
         }
+    }
+
+    // SAĞ-SOL BOŞLUK KARŞILAŞTIRMASI
+    // Bu yöntem ilk aşama sezgisel analizidir;
+    // savunmacıyı kesin olarak tanıdığı anlamına gelmez.
+
+    private fun chooseDribbleDirection(bitmap: Bitmap): Int {
+
+        val width = bitmap.width
+        val height = bitmap.height
+
+        if (width < 100 || height < 100) return 0
+
+        var leftGreen = 0
+        var rightGreen = 0
+        var leftChecked = 0
+        var rightChecked = 0
+
+        val startY = (height * 0.48f).toInt()
+        val endY = (height * 0.82f).toInt()
+
+        val leftStart = (width * 0.12f).toInt()
+        val leftEnd = (width * 0.43f).toInt()
+
+        val rightStart = (width * 0.57f).toInt()
+        val rightEnd = (width * 0.88f).toInt()
+
+        for (y in startY until endY step 8) {
+
+            for (x in leftStart until leftEnd step 8) {
+
+                val pixel = bitmap.getPixel(x, y)
+
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+
+                if (
+                    g > 65 &&
+                    g > r * 1.18 &&
+                    g > b * 1.08
+                ) {
+                    leftGreen++
+                }
+
+                leftChecked++
+            }
+
+            for (x in rightStart until rightEnd step 8) {
+
+                val pixel = bitmap.getPixel(x, y)
+
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+
+                if (
+                    g > 65 &&
+                    g > r * 1.18 &&
+                    g > b * 1.08
+                ) {
+                    rightGreen++
+                }
+
+                rightChecked++
+            }
+        }
+
+        if (leftChecked == 0 || rightChecked == 0) return 0
+
+        val leftRatio =
+            leftGreen.toDouble() / leftChecked
+
+        val rightRatio =
+            rightGreen.toDouble() / rightChecked
+
+        Log.d(
+            "GolBot",
+            "Çalım alanı: Sol=$leftRatio Sağ=$rightRatio"
+        )
+
+        if (abs(leftRatio - rightRatio) < 0.035) {
+            return 0
+        }
+
+        return if (rightRatio > leftRatio) {
+            1
+        } else {
+            -1
+        }
+    }
+
+    // TALİMAT TAKİBİ
+
+    private fun registerInstructionMiss() {
+        instructionMisses++
+
+        if (instructionMisses >= 3) {
+            resetActionTracking()
+        }
+    }
+
+    private fun resetActionTracking() {
+        stableShotFrames = 0
+        previousTargetX = null
+        previousTargetY = null
+        actionTriggered = false
+        instructionMisses = 0
     }
 
     private fun resetStableTarget() {
@@ -684,7 +993,7 @@ class TouchService : AccessibilityService() {
         previousTargetY = null
     }
 
-    // OPEN CV GÖRÜNTÜ ANALİZİ
+    // OPEN CV GÖRSEL ANALİZİ
 
     private fun analyzeVisualFrame(
         bitmap: Bitmap
@@ -699,12 +1008,12 @@ class TouchService : AccessibilityService() {
         val notGreenMask = Mat()
         val notWhiteMask = Mat()
         val hierarchy = Mat()
+        val keeperHierarchy = Mat()
 
         val contours = ArrayList<MatOfPoint>()
         val keeperContours = ArrayList<MatOfPoint>()
 
         var goalRegion: Mat? = null
-        val keeperHierarchy = Mat()
 
         try {
             Utils.bitmapToMat(bitmap, rgba)
@@ -743,8 +1052,7 @@ class TouchService : AccessibilityService() {
             )
 
             val upperHeight =
-                (whiteMask.rows() * 0.80).toInt()
-                    .coerceAtLeast(1)
+                (whiteMask.rows() * 0.80).toInt().coerceAtLeast(1)
 
             val upperRegion = whiteMask.submat(
                 0,
@@ -768,9 +1076,7 @@ class TouchService : AccessibilityService() {
 
                 val area = Imgproc.contourArea(contour)
 
-                if (area < 35.0) {
-                    return@mapNotNull null
-                }
+                if (area < 35.0) return@mapNotNull null
 
                 val rect = Imgproc.boundingRect(contour)
 
@@ -834,11 +1140,8 @@ class TouchService : AccessibilityService() {
                     personMask
                 )
 
-                val left =
-                    goal.x.coerceIn(0, bitmap.width - 1)
-
-                val top =
-                    goal.y.coerceIn(0, bitmap.height - 1)
+                val left = goal.x.coerceIn(0, bitmap.width - 1)
+                val top = goal.y.coerceIn(0, bitmap.height - 1)
 
                 val right =
                     (goal.x + goal.width)
@@ -928,10 +1231,10 @@ class TouchService : AccessibilityService() {
 
             Log.d(
                 "GolBot",
-                "Görüntü: Yeşil=$greenRatio, " +
-                    "Beyaz=${candidates.size}, " +
-                    "Kale=${goalCandidates.size}, " +
-                    "Kaleci=$keeperCount, " +
+                "Görüntü: Yeşil=$greenRatio " +
+                    "Beyaz=${candidates.size} " +
+                    "Kale=${goalCandidates.size} " +
+                    "Kaleci=$keeperCount " +
                     "Hedef=$targetX,$targetY"
             )
 
@@ -966,17 +1269,12 @@ class TouchService : AccessibilityService() {
             hierarchy.release()
             keeperHierarchy.release()
 
-            contours.forEach {
-                it.release()
-            }
-
-            keeperContours.forEach {
-                it.release()
-            }
+            contours.forEach { it.release() }
+            keeperContours.forEach { it.release() }
         }
     }
 
-    // EKRAN KOORDİNATI EŞLEŞTİRME
+    // KOORDİNAT EŞLEŞTİRME
 
     private fun mapScreenshotPointToScreen(
         x: Float,
@@ -1019,11 +1317,7 @@ class TouchService : AccessibilityService() {
                 screenWidth.toFloat() / screenHeight
 
             if (abs(screenshotRatio - screenRatio) > 0.03f) {
-                Log.w(
-                    "GolBot",
-                    "Ekran oranı uyuşmuyor: " +
-                        "$screenshotRatio / $screenRatio"
-                )
+                Log.w("GolBot", "Ekran oranı uyuşmuyor")
                 return null
             }
 
@@ -1043,119 +1337,19 @@ class TouchService : AccessibilityService() {
             }
 
             ScreenPoint(
-                x = mappedX,
-                y = mappedY,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight
+                mappedX,
+                mappedY,
+                screenWidth,
+                screenHeight
             )
 
         } catch (e: Exception) {
-            Log.e("GolBot", "Koordinat eşleştirme hatası", e)
+            Log.e("GolBot", "Koordinat hatası", e)
             null
         }
     }
 
-    // POZİSYON KARAR MOTORU
-
-    private fun analyzeGameDecision(
-        text: String
-    ): GameDecision? {
-
-        val t = normalize(text)
-
-        return when {
-
-            t.contains("SWIPE TOWARDS GOAL") ||
-                t.contains("TAP WHERE YOU WANT TO SHOOT") ||
-                t.contains("TAKE THE SHOT") ->
-
-                GameDecision(
-                    PositionType.NORMAL_SHOT,
-                    "Normal şut",
-                    "Kale ve kaleci analizi gerekli"
-                )
-
-            t.contains("FREE KICK") ->
-
-                GameDecision(
-                    PositionType.FREE_KICK,
-                    "Frikik",
-                    "Baraj ve kaleci analizi gerekli"
-                )
-
-            t.contains("PENALTY") ->
-
-                GameDecision(
-                    PositionType.PENALTY,
-                    "Penaltı",
-                    "Kaleci analizi gerekli"
-                )
-
-            t.contains("BICYCLE KICK") ||
-                t.contains("OVERHEAD KICK") ->
-
-                GameDecision(
-                    PositionType.BICYCLE_KICK,
-                    "Rövaşata",
-                    "Zamanlama halkası analizi gerekli"
-                )
-
-            t.contains("DRIBBLE") ||
-                t.contains("BEAT THE DEFENDER") ||
-                t.contains("SWIPE LEFT") ||
-                t.contains("SWIPE RIGHT") ->
-
-                GameDecision(
-                    PositionType.DRIBBLE,
-                    "Çalım",
-                    "Rakip konumları analizi gerekli"
-                )
-
-            t.contains("TAKE THE PASS AND SHOOT") ->
-
-                GameDecision(
-                    PositionType.PASS,
-                    "Pas al ve şut çek",
-                    "Pas ve şut aşaması"
-                )
-
-            t.contains("CONTROL IT") ->
-
-                GameDecision(
-                    PositionType.CONTROL,
-                    "Top kontrolü",
-                    "Top kontrol hareketi gerekli"
-                )
-
-            t.contains("TIMING") ||
-                t.contains("TIME IT") ->
-
-                GameDecision(
-                    PositionType.TIMING,
-                    "Zamanlama",
-                    "Zamanlama halkası takip edilmeli"
-                )
-
-            t.contains("RUN WITH IT") ->
-
-                GameDecision(
-                    PositionType.RUN,
-                    "Topla ilerle",
-                    "İlerleme hareketi gerekli"
-                )
-
-            t.contains("FINISH IT") ||
-                t.contains("HIT THE BACK OF THE NET") ->
-
-                GameDecision(
-                    PositionType.NORMAL_SHOT,
-                    "Gol vuruşu",
-                    "Şut hedefi belirlenmeli"
-                )
-
-            else -> null
-        }
-    }
+    // POZİSYON DURUMU
 
     private fun showDecision(
         decision: GameDecision,
@@ -1164,7 +1358,7 @@ class TouchService : AccessibilityService() {
 
         val key = decision.type.name
 
-        status = buildString {
+        val message = buildString {
             append("Pozisyon: ")
             append(decision.instruction)
             append(" | ")
@@ -1174,25 +1368,16 @@ class TouchService : AccessibilityService() {
                 append(" | Kale: ")
                 append(visual.goalCandidates)
 
-                append(" | Kaleci adayı: ")
+                append(" | Kaleci: ")
                 append(visual.keeperCandidates)
-
-                if (
-                    visual.shotTargetX != null &&
-                    visual.shotTargetY != null
-                ) {
-                    append(" | Hedef: ")
-                    append(visual.shotTargetX.toInt())
-                    append(",")
-                    append(visual.shotTargetY.toInt())
-                } else {
-                    append(" | Şut hedefi bekleniyor")
-                }
             }
         }
 
+        // Hareket fonksiyonlarının daha ayrıntılı durumunu
+        // ezmemek için sadece yeni pozisyonu logla.
+
         if (lastDecision != key) {
-            Log.d("GolBot", "YENİ KARAR: $status")
+            Log.d("GolBot", "YENİ KARAR: $message")
             lastDecision = key
         }
     }
@@ -1241,11 +1426,10 @@ class TouchService : AccessibilityService() {
 
         if (checkedPixels == 0) return false
 
-        return greenPixels.toFloat() /
-            checkedPixels > 0.20f
+        return greenPixels.toFloat() / checkedPixels > 0.20f
     }
 
-    // GERÇEK DOKUNMA GÖNDERİMİ
+    // DOKUNMA
 
     private fun tap(x: Float, y: Float): Boolean {
 
@@ -1273,19 +1457,61 @@ class TouchService : AccessibilityService() {
                 override fun onCompleted(
                     gestureDescription: GestureDescription
                 ) {
-                    Log.d(
-                        "GolBot",
-                        "Dokunma tamamlandı"
-                    )
+                    Log.d("GolBot", "Dokunma tamamlandı")
                 }
 
                 override fun onCancelled(
                     gestureDescription: GestureDescription
                 ) {
-                    Log.e(
-                        "GolBot",
-                        "Dokunma iptal edildi"
+                    Log.e("GolBot", "Dokunma iptal edildi")
+                }
+            },
+            null
+        )
+    }
+
+    // BASILI TUTARAK KAYDIRMA
+
+    private fun swipe(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        duration: Long
+    ): Boolean {
+
+        if (!isRunning) return false
+
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+
+        val gesture =
+            GestureDescription.Builder()
+                .addStroke(
+                    GestureDescription.StrokeDescription(
+                        path,
+                        0,
+                        duration
                     )
+                )
+                .build()
+
+        return dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+
+                override fun onCompleted(
+                    gestureDescription: GestureDescription
+                ) {
+                    Log.d("GolBot", "Kaydırma tamamlandı")
+                }
+
+                override fun onCancelled(
+                    gestureDescription: GestureDescription
+                ) {
+                    Log.e("GolBot", "Kaydırma iptal edildi")
                 }
             },
             null
