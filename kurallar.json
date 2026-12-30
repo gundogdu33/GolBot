@@ -1,8 +1,13 @@
 {
+  "targetPackageContains": [
+    "starkick",
+    "star"
+  ],
   "ignoreKeywords": [
     "STARTING", "XI", "GOLD", "COIN", "TRY AGAIN", "REPLAY IT", "REPLAY",
     "WATCH AD", "WATCH", "SHOP", "DUEL", "QUICK", "DOUBLE IT",
-    "GO TO VAR", "VAR", "BUY", "OFFER", "GOLBOT", "15", "20", "30", "50"
+    "GO TO VAR", "VAR", "BUY", "OFFER", "GOLBOT", "15", "20", "30", "50",
+    "CITY", "TOWN", "MAP", "TRAVEL", "STORE", "SETTINGS"
   ],
   "badGreenKeywords": [
     "GOLD", "COIN", "VAR", "REPLAY", "WATCH", "AD",
@@ -14,14 +19,14 @@
     "TAKE THE PASS AND SHOOT", "PASS AND SHOOT", "CONTROL IT",
     "HIT THE BACK OF THE NET", "BACK OF THE NET", "TAKE THE SHOT",
     "PLAY ON", "RESUME MATCH", "CONTINUE MATCH", "PLAY MATCH",
-    "NEXT MATCH", "RESUME", "CONTINUE", "ACCEPT", "LATER",
-    "SKIP", "NEXT", "DONE", "PROCEED", "CLAIM", "OK",
+    "NEXT MATCH", "RESUME", "CONTINUE", "ACCEPT",
+    "SKIP", "DONE", "PROCEED", "CLAIM",
     "RUN WITH IT", "FINISH IT"
   ],
   "choiceKeywords": [
     "IN THE MATCH", "KEY MOMENT", "MOMENT", "PROFESSIONAL",
     "INTERVIEW", "DECISION", "CROSS?", "RUN",
-    "FAMILY", "VISIT", "WARNING", "FATHER", "COACH", "AGENT", "TEAM"
+    "FAMILY", "WARNING", "FATHER", "COACH", "AGENT"
   ],
   "dribbleKeywords": [
     "HOLD AND DRAG", "BEAT YOUR MAN", "LEFT OR RIGHT",
