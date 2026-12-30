@@ -1,3 +1,4 @@
+
 package com.kaan.golbot
 
 import android.content.Intent
@@ -16,38 +17,52 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var pendingStart: Runnable? = null
 
+    private lateinit var statusText: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 96, 48, 48)
+            setPadding(48, 80, 48, 48)
         }
 
         val title = TextView(this).apply {
             text = "GolBot Kontrol Paneli"
-            textSize = 22f
-            setPadding(0, 0, 0, 48)
+            textSize = 24f
+            setPadding(0, 0, 0, 32)
         }
 
-        val btnPerm = Button(this).apply {
-            text = "1. Erişilebilirlik İzni"
+        statusText = TextView(this).apply {
+            text = "Durum: Kontrol bekleniyor"
+            textSize = 16f
+            setPadding(0, 0, 0, 24)
+        }
+
+        val btnPermission = Button(this).apply {
+            text = "1. Erişilebilirlik Ayarlarını Aç"
             setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                startActivity(
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                )
             }
         }
 
         val btnStart = Button(this).apply {
-            text = "2. Botu Başlat (5 sn)"
+            text = "2. Botu Başlat (5 saniye)"
             setOnClickListener {
-                val svc = TouchService.instance
 
-                if (svc == null) {
+                val service = TouchService.instance
+
+                if (service == null) {
+                    statusText.text = "Durum: Servis bağlı değil"
+
                     Toast.makeText(
                         this@MainActivity,
-                        "GolBot erişilebilirlik servisi bağlı değil. İzni kontrol et.",
+                        "Önce GolBot erişilebilirlik iznini aç.",
                         Toast.LENGTH_LONG
                     ).show()
+
                     return@setOnClickListener
                 }
 
@@ -55,15 +70,20 @@ class MainActivity : AppCompatActivity() {
                     handler.removeCallbacks(it)
                 }
 
+                statusText.text = "Durum: Başlatılıyor..."
+
                 Toast.makeText(
                     this@MainActivity,
-                    "5 saniye içinde StarKick'e geç.",
+                    "5 saniye içinde StarKick oyununa geç.",
                     Toast.LENGTH_LONG
                 ).show()
 
                 val task = Runnable {
-                    if (TouchService.instance === svc) {
-                        TouchService.startBot()
+
+                    if (TouchService.instance === service) {
+                        service.startBot()
+
+                        statusText.text = "Durum: Bot çalışıyor"
 
                         Toast.makeText(
                             this@MainActivity,
@@ -71,9 +91,11 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     } else {
+                        statusText.text = "Durum: Servis bağlantısı kesildi"
+
                         Toast.makeText(
                             this@MainActivity,
-                            "Erişilebilirlik servisi bağlantısı kesildi.",
+                            "Servis bağlantısı kesildi. İzni kontrol et.",
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -89,13 +111,15 @@ class MainActivity : AppCompatActivity() {
         val btnStop = Button(this).apply {
             text = "3. Botu Durdur"
             setOnClickListener {
+
                 pendingStart?.let {
                     handler.removeCallbacks(it)
                 }
                 pendingStart = null
 
-                TouchService.stopBot()
-                TouchService.isRunning = false
+                TouchService.instance?.stopBot()
+
+                statusText.text = "Durum: Bot durduruldu"
 
                 Toast.makeText(
                     this@MainActivity,
@@ -105,10 +129,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val btnCheck = Button(this).apply {
+            text = "4. Servis Durumunu Kontrol Et"
+            setOnClickListener {
+
+                if (TouchService.instance != null) {
+                    statusText.text = "Durum: Erişilebilirlik servisi bağlı"
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Servis bağlantısı başarılı.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    statusText.text = "Durum: Erişilebilirlik servisi bağlı değil"
+                    Toast.makeText(
+                        this@MainActivity,
+                        "GolBot servisi bulunamadı. İzni kontrol et.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
         layout.addView(title)
-        layout.addView(btnPerm)
+        layout.addView(statusText)
+        layout.addView(btnPermission)
         layout.addView(btnStart)
         layout.addView(btnStop)
+        layout.addView(btnCheck)
 
         setContentView(layout)
     }
