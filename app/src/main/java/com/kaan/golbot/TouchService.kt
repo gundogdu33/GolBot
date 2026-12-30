@@ -2,12 +2,17 @@ package com.kaan.golbot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Path
-import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.Executors
 
 class TouchService : AccessibilityService() {
 
@@ -17,6 +22,10 @@ class TouchService : AccessibilityService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+
+    private var isProcessing = false
     private var shotAttempts = 0
 
     // --- KURALLAR (PC'deki son surumle birebir ayni) ---
@@ -55,12 +64,10 @@ class TouchService : AccessibilityService() {
 
     private val loopRunnable = object : Runnable {
         override fun run() {
-            if (!isRunning) {
-                handler.postDelayed(this, 500L)
-                return
+            if (isRunning && !isProcessing) {
+                captureAndAnalyze()
             }
-            val delayMs = processScreen()
-            handler.postDelayed(this, delayMs)
+            handler.postDelayed(this, 650L)
         }
     }
 
@@ -72,7 +79,7 @@ class TouchService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Tum kontrol zamanli dongude (loopRunnable) yapiliyor
+        // Tum kontrol ekran goruntusu dongusunde yapiliyor
     }
 
     override fun onInterrupt() {
@@ -85,114 +92,197 @@ class TouchService : AccessibilityService() {
         isRunning = false
         instance = null
         handler.removeCallbacks(loopRunnable)
+        screenshotExecutor.shutdown()
     }
 
-    private fun processScreen(): Long {
-        val root = rootInActiveWindow ?: return 400L
-        val metrics = resources.displayMetrics
-        val w = metrics.widthPixels.toFloat()
-        val h = metrics.heightPixels.toFloat()
+    private fun captureAndAnalyze() {
+        isProcessing = true
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            screenshotExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    val hardwareBitmap = Bitmap.wrapHardwareBuffer(
+                        result.hardwareBuffer,
+                        result.colorSpace
+                    )
+                    result.hardwareBuffer.close()
 
-        val allNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectNodes(root, allNodes)
+                    if (hardwareBitmap == null) {
+                        isProcessing = false
+                        return
+                    }
 
-        val fullText = allNodes
-            .mapNotNull { it.text?.toString() }
-            .joinToString(" ")
-            .uppercase()
+                    val bitmap = hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    hardwareBitmap.recycle()
 
-        // 0. 3D Saha / Calim / Sut Kontrolu
-        val isDribble = dribbleKeywords.any { fullText.contains(it) }
-        val isShootPrompt = fullText.contains("SWIPE") || fullText.contains("SHOOT") ||
-                fullText.contains("TAP WHERE YOU WANT") || fullText.contains("GOAL")
+                    if (bitmap == null) {
+                        isProcessing = false
+                        return
+                    }
 
-        if (isDribble) {
-            doDribble(w, h)
-            shotAttempts = 0
-            return 650L
-        }
+                    analyzeBitmap(bitmap)
+                }
 
-        if (isShootPrompt && !fullText.contains("ACCEPT THE GOAL") && !fullText.contains("FULL TIME")) {
-            shotAttempts++
-            smart3dAction(w, h, shotAttempts)
-            if (shotAttempts >= 3) shotAttempts = 0
-            return 450L
-        } else {
-            shotAttempts = 0
-        }
-
-        // 1. Tutorial / "NEW SITUATION"
-        if (fullText.contains("NEW SITUATION") || fullText.contains("DON'T SHOW TUTORIALS") ||
-            fullText.contains("THE KEEPER FUMBLES")) {
-            tap(w * 0.50f, h * 0.63f)
-            return 800L
-        }
-
-        // 2. Reklamli / Altinli / VAR ekranlari -> ALTIN HARCAMA, ucretsiz gec!
-        if (fullText.contains("ONE MORE CHANCE") || fullText.contains("MISSED CHANCE") ||
-            fullText.contains("REPLAY IT") || fullText.contains("15 GOLD") ||
-            fullText.contains("GO TO VAR") || fullText.contains("POSSIBLE OFFSIDE")) {
-            tap(w * 0.50f, h * 0.935f)
-            return 1000L
-        }
-
-        // 3. Ana Menu -> PLAY MATCH (Otomatik yeni maca giris)
-        if (fullText.contains("PLAY MATCH") || fullText.contains("NEXT MATCH") ||
-            fullText.contains("KICK OFF") || fullText.contains("MATCHDAY")) {
-            tap(w * 0.30f, h * 0.85f)
-            return 1800L
-        }
-
-        // 4. Gun sonu -> END THE DAY / END DAY
-        if (fullText.contains("END THE DAY") || fullText.contains("END DAY") || fullText.contains("NEXT DAY")) {
-            val endNode = allNodes.firstOrNull {
-                val t = it.text?.toString()?.uppercase() ?: ""
-                t.contains("END") || t.contains("DAY")
+                override fun onFailure(errorCode: Int) {
+                    isProcessing = false
+                }
             }
-            if (endNode != null) {
-                clickNodeCenter(endNode)
-            } else {
-                tap(w * 0.50f, h * 0.86f)
-            }
-            return 1200L
-        }
+        )
+    }
 
-        // 5. Guvenli Buton Tiklama (STARTING XI ve ALTIN/VAR engelli)
-        for (node in allNodes) {
-            val raw = node.text?.toString() ?: continue
-            val t = raw.uppercase()
-            if (ignoreKeywords.any { t.contains(it) }) continue
-            if (badKeywords.any { t.contains(it) }) continue
-            if (buttonKeywords.any { t.contains(it) }) {
-                clickNodeCenter(node)
-                return 800L
-            }
-        }
+    private fun analyzeBitmap(bitmap: Bitmap) {
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        val image = InputImage.fromBitmap(bitmap, 0)
 
-        // 6. Karar Ekranlari (Penalti / Counter-attack / Family Visit / Decision)
-        if (choiceKeywords.any { fullText.contains(it) }) {
-            val targetY = when {
-                fullText.contains("PENALTY") || fullText.contains("STEP UP") ->
-                    if (fullText.contains("GIVE IT TO")) 0.96f else 0.88f
-                fullText.contains("FINISH IT YOURSELF") || fullText.contains("GIVE IT TO JON") ||
-                        fullText.contains("COUNTER-ATTACK") || fullText.contains("EASY PASS") ||
-                        fullText.contains("REMOVE HIS HAND") -> 0.92f
-                else -> 0.84f
-            }
-            tap(w * 0.50f, h * targetY)
-            return 850L
-        }
+        recognizer.process(image)
+            .addOnSuccessListener { visionText ->
+                val fullText = visionText.text.uppercase()
+                val isPitch = isLivePitchScreen(bitmap)
 
-        return 300L
+                // 0. 3D Saha kontrolu (Once calim mi diye bak)
+                if (isPitch) {
+                    if (dribbleKeywords.any { fullText.contains(it) }) {
+                        doDribble(w, h)
+                        shotAttempts = 0
+                    } else {
+                        shotAttempts++
+                        smart3dAction(w, h, shotAttempts)
+                        if (shotAttempts >= 3) shotAttempts = 0
+                    }
+                    bitmap.recycle()
+                    isProcessing = false
+                    return@addOnSuccessListener
+                } else {
+                    shotAttempts = 0
+                }
+
+                // 1. Tutorial / "NEW SITUATION"
+                if (fullText.contains("NEW SITUATION") || fullText.contains("DON'T SHOW TUTORIALS") ||
+                    fullText.contains("THE KEEPER FUMBLES")) {
+                    tap(w * 0.50f, h * 0.63f)
+                    bitmap.recycle()
+                    isProcessing = false
+                    return@addOnSuccessListener
+                }
+
+                // 2. Reklamli / Altinli / VAR ekranlari -> ALTIN HARCAMA, ucretsiz gec!
+                if (fullText.contains("ONE MORE CHANCE") || fullText.contains("MISSED CHANCE") ||
+                    fullText.contains("REPLAY IT") || fullText.contains("15 GOLD") ||
+                    fullText.contains("GO TO VAR") || fullText.contains("POSSIBLE OFFSIDE")) {
+                    tap(w * 0.50f, h * 0.935f)
+                    bitmap.recycle()
+                    isProcessing = false
+                    return@addOnSuccessListener
+                }
+
+                // 3. Ana Menu -> PLAY MATCH (Otomatik yeni maca giris)
+                if (fullText.contains("PLAY MATCH") || fullText.contains("NEXT MATCH") ||
+                    fullText.contains("KICK OFF") || fullText.contains("MATCHDAY")) {
+                    tap(w * 0.30f, h * 0.85f)
+                    bitmap.recycle()
+                    isProcessing = false
+                    return@addOnSuccessListener
+                }
+
+                // 4. Gun sonu -> END THE DAY / END DAY
+                if (fullText.contains("END THE DAY") || fullText.contains("END DAY") || fullText.contains("NEXT DAY")) {
+                    var clicked = false
+                    for (block in visionText.textBlocks) {
+                        val t = block.text.uppercase()
+                        if ((t.contains("END") || t.contains("DAY")) && block.boundingBox != null) {
+                            val rect = block.boundingBox!!
+                            tap(rect.exactCenterX(), rect.exactCenterY())
+                            clicked = true
+                            break
+                        }
+                    }
+                    if (!clicked) {
+                        tap(w * 0.50f, h * 0.86f)
+                    }
+                    bitmap.recycle()
+                    isProcessing = false
+                    return@addOnSuccessListener
+                }
+
+                // 5. Guvenli Buton Tiklama (STARTING XI ve ALTIN/VAR engelli)
+                for (block in visionText.textBlocks) {
+                    for (line in block.lines) {
+                        val t = line.text.uppercase()
+                        if (ignoreKeywords.any { t.contains(it) }) continue
+                        if (badKeywords.any { t.contains(it) }) continue
+                        if (buttonKeywords.any { t.contains(it) } && line.boundingBox != null) {
+                            val rect = line.boundingBox!!
+                            tap(rect.exactCenterX(), rect.exactCenterY())
+                            bitmap.recycle()
+                            isProcessing = false
+                            return@addOnSuccessListener
+                        }
+                    }
+                }
+
+                // 6. Karar Ekranlari (Penalti / Counter-attack / Family Visit / Decision)
+                if (choiceKeywords.any { fullText.contains(it) }) {
+                    val targetY = when {
+                        fullText.contains("PENALTY") || fullText.contains("STEP UP") ->
+                            if (fullText.contains("GIVE IT TO")) 0.96f else 0.88f
+                        fullText.contains("FINISH IT YOURSELF") || fullText.contains("GIVE IT TO JON") ||
+                                fullText.contains("COUNTER-ATTACK") || fullText.contains("EASY PASS") ||
+                                fullText.contains("REMOVE HIS HAND") -> 0.92f
+                        else -> 0.84f
+                    }
+                    tap(w * 0.50f, h * targetY)
+                }
+
+                bitmap.recycle()
+                isProcessing = false
+            }
+            .addOnFailureListener {
+                bitmap.recycle()
+                isProcessing = false
+            }
+    }
+
+    private fun isLivePitchScreen(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        val xStart = (w * 0.15).toInt()
+        val xEnd = (w * 0.85).toInt()
+        val yStart = (h * 0.45).toInt()
+        val yEnd = (h * 0.72).toInt()
+
+        var greenCount = 0
+        var totalCount = 0
+        val step = 12
+        val hsv = FloatArray(3)
+
+        var y = yStart
+        while (y < yEnd) {
+            var x = xStart
+            while (x < xEnd) {
+                Color.colorToHSV(bitmap.getPixel(x, y), hsv)
+                val hue = hsv[0]
+                val sat = hsv[1]
+                val valB = hsv[2]
+                if (hue in 75f..165f && sat > 0.28f && valB > 0.20f) {
+                    greenCount++
+                }
+                totalCount++
+                x += step
+            }
+            y += step
+        }
+        return totalCount > 0 && (greenCount.toFloat() / totalCount.toFloat()) > 0.50f
     }
 
     private fun smart3dAction(w: Float, h: Float, attempt: Int) {
         val goalX = w * 0.36f
         val goalY = h * 0.39f
         when (attempt) {
-            1 -> swipe(w * 0.50f, h * 0.72f, goalX, goalY, 180L) // Hizli kaydirma sut
-            2 -> tap(goalX, goalY)                                // Koseye tiklama sut
-            else -> doDribble(w, h)                               // Uzun calim
+            1 -> swipe(w * 0.50f, h * 0.72f, goalX, goalY, 180L)
+            2 -> tap(goalX, goalY)
+            else -> doDribble(w, h)
         }
     }
 
@@ -203,22 +293,6 @@ class TouchService : AccessibilityService() {
         val endX = w * (if (goRight) 0.85f else 0.15f)
         val endY = h * 0.62f
         swipe(startX, startY, endX, endY, 550L)
-    }
-
-    private fun collectNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null) return
-        out.add(node)
-        for (i in 0 until node.childCount) {
-            collectNodes(node.getChild(i), out)
-        }
-    }
-
-    private fun clickNodeCenter(node: AccessibilityNodeInfo) {
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (!rect.isEmpty) {
-            tap(rect.exactCenterX(), rect.exactCenterY())
-        }
     }
 
     private fun tap(x: Float, y: Float) {
