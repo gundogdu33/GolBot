@@ -2,82 +2,345 @@ package com.kaan.golbot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.Executors
 
 class TouchService : AccessibilityService() {
 
     companion object {
         var instance: TouchService? = null
         var isRunning: Boolean = false
-        var lastStatus: String = "Hazir"
-        var tapCount: Int = 0
 
         fun startBot() {
             isRunning = true
-            lastStatus = "Baslatildi"
             instance?.let { svc ->
-                svc.handler.removeCallbacks(svc.testRunnable)
-                svc.handler.post(svc.testRunnable)
+                svc.isProcessing = false
+                svc.handler.removeCallbacks(svc.loopRunnable)
+                svc.handler.post(svc.loopRunnable)
             }
         }
 
         fun stopBot() {
             isRunning = false
-            lastStatus = "Durduruldu"
             instance?.let { svc ->
-                svc.handler.removeCallbacks(svc.testRunnable)
+                svc.isProcessing = false
+                svc.handler.removeCallbacks(svc.loopRunnable)
             }
         }
     }
 
     internal val handler = Handler(Looper.getMainLooper())
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private val testRunnable = object : Runnable {
+    internal var isProcessing = false
+    private var processingStartedAt = 0L
+    private var currentPackage = ""
+    private var shotAttempts = 0
+    private var lastActionAt = 0L
+
+    private val targetPackageContains = listOf("starkick", "star")
+
+    private val ignoreKeywords = listOf(
+        "STARTING", "XI", "GOLD", "COIN", "TRY AGAIN", "REPLAY IT", "REPLAY",
+        "WATCH AD", "WATCH", "SHOP", "DUEL", "QUICK", "DOUBLE IT",
+        "GO TO VAR", "VAR", "BUY", "OFFER", "GOLBOT", "15", "20", "30", "50",
+        "STORE", "SETTINGS"
+    )
+
+    private val badKeywords = listOf(
+        "GOLD", "COIN", "VAR", "REPLAY", "WATCH", "AD",
+        "15", "20", "30", "50", "BUY", "SHOP", "TRY AGAIN"
+    )
+
+    private val buttonKeywords = listOf(
+        "CONTINUE", "END THE DAY", "END DAY", "NEXT DAY",
+        "START", "ACCEPT THE GOAL", "ACCEPT GOAL",
+        "TAKE THE PASS AND SHOOT", "PASS AND SHOOT", "CONTROL IT",
+        "HIT THE BACK OF THE NET", "BACK OF THE NET", "TAKE THE SHOT",
+        "PLAY ON", "RESUME MATCH", "CONTINUE MATCH", "PLAY MATCH",
+        "NEXT MATCH", "RESUME", "ACCEPT",
+        "SKIP", "DONE", "PROCEED", "CLAIM",
+        "RUN WITH IT", "FINISH IT"
+    )
+
+    private val choiceKeywords = listOf(
+        "IN TOWN", "COMING TO TOWN", "IN THE MATCH", "KEY MOMENT",
+        "MOMENT", "PROFESSIONAL", "INTERVIEW", "DECISION",
+        "CROSS?", "RUN", "FAMILY", "WARNING", "FATHER", "COACH", "AGENT"
+    )
+
+    private val dribbleKeywords = listOf(
+        "HOLD AND DRAG", "BEAT YOUR MAN", "LEFT OR RIGHT",
+        "WING DRIBBLE", "HOLD & DRAG", "BEAT"
+    )
+
+    internal val loopRunnable = object : Runnable {
         override fun run() {
-            if (!isRunning) return
-            tapCount++
-            lastStatus = "Tik #$tapCount"
-            val dm = resources.displayMetrics
-            val x = dm.widthPixels * 0.50f
-            val y = dm.heightPixels * 0.65f
-            val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, 80)
-            dispatchGesture(
-                GestureDescription.Builder().addStroke(stroke).build(),
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        lastStatus = "OK #$tapCount"
-                    }
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        lastStatus = "IPTAL #$tapCount"
-                    }
-                },
-                null
-            )
-            handler.postDelayed(this, 1200L)
+            val now = SystemClock.elapsedRealtime()
+            if (isProcessing && now - processingStartedAt > 8000L) {
+                isProcessing = false
+            }
+            if (isRunning && !isProcessing && (now - lastActionAt) > 900L && isTargetGameActive()) {
+                captureAndAnalyze()
+            }
+            handler.postDelayed(this, 750L)
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        lastStatus = "Baglandi"
+        isRunning = true
+        handler.removeCallbacks(loopRunnable)
+        handler.post(loopRunnable)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString()?.lowercase()
+        if (!pkg.isNullOrBlank()) {
+            currentPackage = pkg
+        }
+    }
+
     override fun onInterrupt() {
         isRunning = false
-        lastStatus = "Kesildi"
+        isProcessing = false
+        handler.removeCallbacks(loopRunnable)
     }
 
     override fun onDestroy() {
-        isRunning = false
-        instance = null
-        lastStatus = "Kapandi"
-        handler.removeCallbacks(testRunnable)
         super.onDestroy()
+        isRunning = false
+        isProcessing = false
+        instance = null
+        handler.removeCallbacks(loopRunnable)
+        screenshotExecutor.shutdown()
+    }
+
+    private fun isTargetGameActive(): Boolean {
+        val activePkg = (rootInActiveWindow?.packageName?.toString() ?: currentPackage).lowercase()
+        if (activePkg.isBlank()) return true
+        return targetPackageContains.any { activePkg.contains(it) }
+    }
+
+    private fun captureAndAnalyze() {
+        isProcessing = true
+        processingStartedAt = SystemClock.elapsedRealtime()
+
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            screenshotExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    val hardwareBitmap = Bitmap.wrapHardwareBuffer(
+                        result.hardwareBuffer,
+                        result.colorSpace
+                    )
+                    result.hardwareBuffer.close()
+
+                    val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                    hardwareBitmap?.recycle()
+
+                    if (bitmap == null) {
+                        isProcessing = false
+                        return
+                    }
+
+                    analyzeBitmap(bitmap)
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    isProcessing = false
+                }
+            }
+        )
+    }
+
+    private fun analyzeBitmap(bitmap: Bitmap) {
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        val image = InputImage.fromBitmap(bitmap, 0)
+
+        recognizer.process(image)
+            .addOnSuccessListener { visionText ->
+                try {
+                    if (!isTargetGameActive()) return@addOnSuccessListener
+
+                    val fullText = visionText.text.uppercase()
+                    val isShootOrPenalty = fullText.contains("SWIPE TOWARD THE GOAL") ||
+                        fullText.contains("SWIPE AT GOAL") ||
+                        fullText.contains("SHOOTOUT")
+                    val isPitch = isShootOrPenalty || isLivePitchScreen(bitmap)
+
+                    // 0. 3D Saha / Penalti kontrolu
+                    if (isPitch) {
+                        if (dribbleKeywords.any { fullText.contains(it) }) {
+                            doDribble(w, h)
+                            shotAttempts = 0
+                        } else {
+                            shotAttempts++
+                            smart3dAction(w, h, shotAttempts, isShootOrPenalty)
+                            if (shotAttempts >= 3) shotAttempts = 0
+                        }
+                        return@addOnSuccessListener
+                    } else {
+                        shotAttempts = 0
+                    }
+
+                    // 1. Gece / Mesaj sonu -> End the day (alt beyaz buton)
+                    if (fullText.contains("END THE DAY") || fullText.contains("WRITE A MESSAGE")) {
+                        tap(w * 0.50f, h * 0.89f)
+                        return@addOnSuccessListener
+                    }
+
+                    // 2. Tutorial / "NEW SITUATION"
+                    if (fullText.contains("NEW SITUATION") ||
+                        fullText.contains("DON'T SHOW TUTORIALS") ||
+                        fullText.contains("THE KEEPER FUMBLES")
+                    ) {
+                        tap(w * 0.50f, h * 0.63f)
+                        return@addOnSuccessListener
+                    }
+
+                    // 3. Reklamli / Altinli / VAR ekranlari -> ucretsiz gec
+                    if (fullText.contains("ONE MORE CHANCE") ||
+                        fullText.contains("MISSED CHANCE") ||
+                        fullText.contains("REPLAY IT") ||
+                        fullText.contains("15 GOLD") ||
+                        fullText.contains("GO TO VAR") ||
+                        fullText.contains("POSSIBLE OFFSIDE")
+                    ) {
+                        tap(w * 0.50f, h * 0.935f)
+                        return@addOnSuccessListener
+                    }
+
+                    // 4. Karar / IN TOWN ekranlari -> en ust/guvenli secenek
+                    if (choiceKeywords.any { fullText.contains(it) }) {
+                        val targetY = when {
+                            fullText.contains("IN TOWN") || fullText.contains("COMING TO TOWN") -> 0.75f
+                            fullText.contains("PENALTY") || fullText.contains("STEP UP") ->
+                                if (fullText.contains("GIVE IT TO")) 0.96f else 0.88f
+                            else -> 0.84f
+                        }
+                        tap(w * 0.50f, h * targetY)
+                        return@addOnSuccessListener
+                    }
+
+                    // 5. Guvenli Buton Tiklama (CONTINUE dahil)
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val t = line.text.uppercase()
+                            val rect = line.boundingBox ?: continue
+                            if (ignoreKeywords.any { t.contains(it) }) continue
+                            if (badKeywords.any { t.contains(it) }) continue
+                            if (buttonKeywords.any { t.contains(it) }) {
+                                val y = if (t.contains("CONTINUE")) h * 0.94f else rect.exactCenterY()
+                                tap(rect.exactCenterX(), y)
+                                return@addOnSuccessListener
+                            }
+                        }
+                    }
+
+                    // 6. Ana Menu / Mac baslatma
+                    if (fullText.contains("PLAY MATCH") ||
+                        fullText.contains("NEXT MATCH") ||
+                        fullText.contains("KICK OFF") ||
+                        fullText.contains("MATCHDAY")
+                    ) {
+                        tap(w * 0.30f, h * 0.85f)
+                    }
+                } finally {
+                    bitmap.recycle()
+                    isProcessing = false
+                }
+            }
+            .addOnFailureListener {
+                bitmap.recycle()
+                isProcessing = false
+            }
+    }
+
+    private fun isLivePitchScreen(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        val xStart = (w * 0.15).toInt()
+        val xEnd = (w * 0.85).toInt()
+        val yStart = (h * 0.45).toInt()
+        val yEnd = (h * 0.72).toInt()
+
+        var greenCount = 0
+        var totalCount = 0
+        val step = 12
+        val hsv = FloatArray(3)
+
+        var y = yStart
+        while (y < yEnd) {
+            var x = xStart
+            while (x < xEnd) {
+                Color.colorToHSV(bitmap.getPixel(x, y), hsv)
+                val hue = hsv[0]
+                val sat = hsv[1]
+                val valB = hsv[2]
+                if (hue in 75f..165f && sat > 0.28f && valB > 0.20f) {
+                    greenCount++
+                }
+                totalCount++
+                x += step
+            }
+            y += step
+        }
+        return totalCount > 0 && (greenCount.toFloat() / totalCount.toFloat()) > 0.50f
+    }
+
+    private fun smart3dAction(w: Float, h: Float, attempt: Int, isShootOrPenalty: Boolean) {
+        val aimRight = (attempt % 2 == 0)
+        val goalX = w * (if (aimRight) 0.70f else 0.30f)
+        val goalY = h * 0.40f
+        if (isShootOrPenalty) {
+            swipe(w * 0.50f, h * 0.74f, goalX, goalY, 220L)
+            return
+        }
+        when (attempt) {
+            1 -> swipe(w * 0.50f, h * 0.72f, goalX, goalY, 200L)
+            2 -> tap(goalX, goalY)
+            else -> doDribble(w, h)
+        }
+    }
+
+    private fun doDribble(w: Float, h: Float) {
+        val startX = w * 0.50f
+        val startY = h * 0.72f
+        val goRight = (System.currentTimeMillis() % 2L == 0L)
+        val endX = w * (if (goRight) 0.85f else 0.15f)
+        val endY = h * 0.62f
+        swipe(startX, startY, endX, endY, 550L)
+    }
+
+    private fun tap(x: Float, y: Float) {
+        lastActionAt = SystemClock.elapsedRealtime()
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
+        lastActionAt = SystemClock.elapsedRealtime()
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 }
