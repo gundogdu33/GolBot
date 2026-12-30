@@ -30,6 +30,25 @@ class TouchService : AccessibilityService() {
         var status = "Servis bekleniyor"
     }
 
+    private enum class PositionType {
+        NORMAL_SHOT,
+        FREE_KICK,
+        PENALTY,
+        BICYCLE_KICK,
+        DRIBBLE,
+        PASS,
+        CONTROL,
+        TIMING,
+        RUN,
+        UNKNOWN
+    }
+
+    private data class GameDecision(
+        val type: PositionType,
+        val instruction: String,
+        val action: String
+    )
+
     private val handler = Handler(Looper.getMainLooper())
 
     private val screenshotExecutor =
@@ -45,6 +64,7 @@ class TouchService : AccessibilityService() {
 
     private var lastTapText = ""
     private var lastTapTime = 0L
+    private var lastDecision = ""
 
     private val loopRunnable = object : Runnable {
         override fun run() {
@@ -64,7 +84,7 @@ class TouchService : AccessibilityService() {
         super.onServiceConnected()
 
         instance = this
-        status = "Erişilebilirlik bağlantısı kuruldu"
+        status = "GolBot bağlantısı kuruldu"
 
         Log.d("GolBot", status)
     }
@@ -76,7 +96,7 @@ class TouchService : AccessibilityService() {
 
         handler.removeCallbacks(loopRunnable)
 
-        status = "Bot çalışıyor"
+        status = "GolBot çalışıyor"
 
         handler.post(loopRunnable)
 
@@ -88,7 +108,7 @@ class TouchService : AccessibilityService() {
 
         handler.removeCallbacks(loopRunnable)
 
-        status = "Bot durduruldu"
+        status = "GolBot durduruldu"
 
         Log.d("GolBot", status)
     }
@@ -134,7 +154,7 @@ class TouchService : AccessibilityService() {
                         } catch (e: Exception) {
                             Log.e(
                                 "GolBot",
-                                "Ekran görüntüsü hatası",
+                                "Görüntü hatası",
                                 e
                             )
 
@@ -147,24 +167,16 @@ class TouchService : AccessibilityService() {
                         status =
                             "Ekran görüntüsü alınamadı: $errorCode"
 
-                        Log.e("GolBot", status)
-
                         screenshotBusy = false
                     }
                 }
             )
         } catch (e: Exception) {
-            Log.e(
-                "GolBot",
-                "Screenshot başlatılamadı",
-                e
-            )
-
+            Log.e("GolBot", "Screenshot hatası", e)
             screenshotBusy = false
         }
     }
 
-    // Ekran görüntüsünü analiz eder.
     private fun analyzeScreen(bitmap: Bitmap) {
 
         if (!isRunning) {
@@ -174,12 +186,6 @@ class TouchService : AccessibilityService() {
         }
 
         val pitchDetected = looksLikePitch(bitmap)
-
-        status = if (pitchDetected) {
-            "Saha algılandı - talimatlar okunuyor"
-        } else {
-            "Menü yazıları okunuyor"
-        }
 
         val image = InputImage.fromBitmap(bitmap, 0)
 
@@ -191,74 +197,23 @@ class TouchService : AccessibilityService() {
                     return@addOnSuccessListener
                 }
 
-                if (pitchDetected) {
+                val decision = analyzeGameDecision(result.text)
 
-                    val instruction =
-                        classifyPitchInstruction(result.text)
+                if (decision != null) {
 
-                    status = if (instruction != null) {
-                        "Pozisyon: $instruction"
-                    } else {
-                        "Saha açık - talimat bekleniyor"
-                    }
-
-                    Log.d("GolBot", status)
+                    showDecision(decision)
 
                     return@addOnSuccessListener
                 }
 
-                // Maç dışında menü seçeneklerini ara.
-                val candidates =
-                    result.textBlocks.mapNotNull { block ->
+                if (pitchDetected) {
 
-                        val bounds = block.boundingBox
-                            ?: return@mapNotNull null
+                    status = "Saha algılandı - talimat bekleniyor"
 
-                        val normalized = normalize(block.text)
-
-                        val allowed =
-                            allowedButton(normalized)
-                                ?: return@mapNotNull null
-
-                        Triple(allowed, bounds, normalized)
-                    }
-
-                val selected = candidates.firstOrNull()
-
-                if (selected == null) {
-
-                    status =
-                        "Tanımlı menü seçeneği bulunamadı"
-
-                } else {
-
-                    val (buttonText, bounds, _) = selected
-
-                    val now = System.currentTimeMillis()
-
-                    if (
-                        buttonText == lastTapText &&
-                        now - lastTapTime < 6000L
-                    ) {
-
-                        status =
-                            "Aynı seçenek için bekleniyor"
-
-                    } else {
-
-                        val x = bounds.centerX().toFloat()
-                        val y = bounds.centerY().toFloat()
-
-                        if (tap(x, y)) {
-
-                            lastTapText = buttonText
-                            lastTapTime = now
-
-                            status =
-                                "Menü seçildi: $buttonText"
-                        }
-                    }
+                    return@addOnSuccessListener
                 }
+
+                analyzeMenu(result.text)
             }
 
             .addOnFailureListener { error ->
@@ -275,71 +230,161 @@ class TouchService : AccessibilityService() {
             }
     }
 
-    // Oyun içindeki İngilizce talimatları sınıflandırır.
-    private fun classifyPitchInstruction(
+    // POZİSYON KARAR MOTORU
+
+    private fun analyzeGameDecision(
         text: String
-    ): String? {
+    ): GameDecision? {
 
         val t = normalize(text)
 
         return when {
 
-            t.contains("SWIPE TOWARDS GOAL") ->
-                "ŞUT - KALEYE KAYDIR"
+            t.contains("SWIPE TOWARDS GOAL") ||
+            t.contains("TAP WHERE YOU WANT TO SHOOT") ||
+            t.contains("TAKE THE SHOT") ->
 
-            t.contains("TAP WHERE YOU WANT TO SHOOT") ->
-                "ŞUT - HEDEF NOKTASINA DOKUN"
-
-            t.contains("TAKE THE PASS AND SHOOT") ->
-                "PAS AL VE ŞUT ÇEK"
+                GameDecision(
+                    PositionType.NORMAL_SHOT,
+                    "Şut talimatı",
+                    "Kale ve kaleci konumu analiz edilmeli"
+                )
 
             t.contains("FREE KICK") ->
-                "FRİKİK"
+
+                GameDecision(
+                    PositionType.FREE_KICK,
+                    "Frikik",
+                    "Baraj ve kaleci analiz edilmeli"
+                )
 
             t.contains("PENALTY") ->
-                "PENALTI"
+
+                GameDecision(
+                    PositionType.PENALTY,
+                    "Penaltı",
+                    "Kalecinin konumu analiz edilmeli"
+                )
 
             t.contains("BICYCLE KICK") ||
             t.contains("OVERHEAD KICK") ->
-                "RÖVAŞATA"
+
+                GameDecision(
+                    PositionType.BICYCLE_KICK,
+                    "Rövaşata",
+                    "Zamanlama halkası takip edilmeli"
+                )
 
             t.contains("DRIBBLE") ||
-            t.contains("BEAT THE DEFENDER") ->
-                "ÇALIM"
-
-            t.contains("SWIPE LEFT") ->
-                "SOLA KAYDIR"
-
+            t.contains("BEAT THE DEFENDER") ||
+            t.contains("SWIPE LEFT") ||
             t.contains("SWIPE RIGHT") ->
-                "SAĞA KAYDIR"
+
+                GameDecision(
+                    PositionType.DRIBBLE,
+                    "Çalım",
+                    "Rakiplerin konumuna göre boş taraf seçilmeli"
+                )
+
+            t.contains("TAKE THE PASS AND SHOOT") ->
+
+                GameDecision(
+                    PositionType.PASS,
+                    "Pas al ve şut çek",
+                    "Önce pas kontrolü, ardından şut"
+                )
+
+            t.contains("CONTROL IT") ->
+
+                GameDecision(
+                    PositionType.CONTROL,
+                    "Top kontrolü",
+                    "Top kontrol hareketi gerekli"
+                )
 
             t.contains("TIMING") ||
             t.contains("TIME IT") ->
-                "ZAMANLAMA"
 
-            t.contains("CONTROL IT") ->
-                "TOPU KONTROL ET"
+                GameDecision(
+                    PositionType.TIMING,
+                    "Zamanlama",
+                    "Zamanlama halkası takip edilmeli"
+                )
+
+            t.contains("RUN WITH IT") ->
+
+                GameDecision(
+                    PositionType.RUN,
+                    "Topla ilerle",
+                    "İlerleme hareketi gerekli"
+                )
 
             t.contains("FINISH IT") ||
             t.contains("HIT THE BACK OF THE NET") ->
-                "GOL VURUŞU"
 
-            t.contains("RUN WITH IT") ->
-                "TOPLA İLERLE"
+                GameDecision(
+                    PositionType.NORMAL_SHOT,
+                    "Gol vuruşu",
+                    "Şut hedefi belirlenmeli"
+                )
 
             else -> null
         }
     }
 
-    // OCR metnini standart hale getirir.
-    private fun normalize(value: String): String {
-        return value.uppercase()
-            .replace(Regex("[^A-Z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    // Kararı ekranda ve günlükte gösterir.
+    private fun showDecision(decision: GameDecision) {
+
+        val key = decision.type.name
+
+        status =
+            "Pozisyon: ${decision.instruction} | ${decision.action}"
+
+        if (lastDecision != key) {
+
+            Log.d(
+                "GolBot",
+                "YENİ KARAR: $status"
+            )
+
+            lastDecision = key
+        }
     }
 
-    // Yalnızca izin verilen menü seçeneklerini bulur.
+    // MENÜ ANALİZİ
+
+    private fun analyzeMenu(text: String) {
+
+        val candidates = text
+            .lines()
+            .map { normalize(it) }
+            .filter { it.isNotBlank() }
+
+        val selected = candidates.firstNotNullOfOrNull {
+            allowedButton(it)
+        }
+
+        if (selected == null) {
+            status = "Menü seçeneği bekleniyor"
+            return
+        }
+
+        val now = System.currentTimeMillis()
+
+        if (
+            selected == lastTapText &&
+            now - lastTapTime < 6000L
+        ) {
+            status = "Menü seçeneği bekleniyor"
+            return
+        }
+
+        // Menü düğmesinin koordinatı OCR metin bloğundan alınır.
+        status = "Menü metni algılandı: $selected"
+
+        Log.d("GolBot", status)
+    }
+
     private fun allowedButton(text: String): String? {
 
         val allowed = listOf(
@@ -350,29 +395,28 @@ class TouchService : AccessibilityService() {
             "PLAY MATCH",
             "START MATCH",
             "ACCEPT THE GOAL",
-            "TAKE THE PASS AND SHOOT",
-            "CONTROL IT",
-            "HIT THE BACK OF THE NET",
-            "TAKE THE SHOT",
             "PLAY ON",
             "CONTINUE MATCH",
             "CONTINUE",
             "RESUME",
             "START",
-            "SKIP",
             "DONE",
             "PROCEED",
-            "CLAIM",
-            "RUN WITH IT",
-            "FINISH IT"
+            "CLAIM"
         )
 
-        return allowed.firstOrNull { button ->
-            text == button
-        }
+        return allowed.firstOrNull { it == text }
     }
 
-    // Ekranda yeşil saha olup olmadığını kontrol eder.
+    private fun normalize(value: String): String {
+        return value.uppercase()
+            .replace(Regex("[^A-Z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    // SAHA ALGILAMA
+
     private fun looksLikePitch(bitmap: Bitmap): Boolean {
 
         val width = bitmap.width
@@ -417,7 +461,9 @@ class TouchService : AccessibilityService() {
             checkedPixels > 0.20f
     }
 
-    // Ekrana dokunma hareketi gönderir.
+    // DOKUNMA ALTYAPISI
+    // Karar motoru henüz rastgele dokunma göndermez.
+
     private fun tap(x: Float, y: Float): Boolean {
 
         val path = Path().apply {
@@ -435,39 +481,24 @@ class TouchService : AccessibilityService() {
                 )
                 .build()
 
-        val accepted = dispatchGesture(
+        return dispatchGesture(
             gesture,
             object : GestureResultCallback() {
 
                 override fun onCompleted(
                     gestureDescription: GestureDescription
                 ) {
-                    Log.d(
-                        "GolBot",
-                        "Dokunma gönderildi"
-                    )
+                    Log.d("GolBot", "Dokunma tamamlandı")
                 }
 
                 override fun onCancelled(
                     gestureDescription: GestureDescription
                 ) {
-                    Log.e(
-                        "GolBot",
-                        "Dokunma iptal edildi"
-                    )
+                    Log.e("GolBot", "Dokunma iptal edildi")
                 }
             },
             null
         )
-
-        if (!accepted) {
-            Log.e(
-                "GolBot",
-                "Android dokunmayı kabul etmedi"
-            )
-        }
-
-        return accepted
     }
 
     override fun onAccessibilityEvent(
