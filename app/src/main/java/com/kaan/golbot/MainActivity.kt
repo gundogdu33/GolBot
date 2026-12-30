@@ -40,7 +40,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     TouchService.isRunning = true
                     Toast.makeText(this@MainActivity, "5 saniye içinde oyuna geç!", Toast.LENGTH_LONG).show()
-                    svc.waitMs(5000) { svc.runGolSequence() }
+                  //  svc.waitMs(5000) { svc.runGolSequence() }
                 }
             }
         }
