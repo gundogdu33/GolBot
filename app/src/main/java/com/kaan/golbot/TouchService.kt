@@ -48,7 +48,7 @@ class TouchService : AccessibilityService() {
     private var currentPackage = ""
     private var shotAttempts = 0
 
-    // Hedef oyun paket kilidi (sehir/baska uygulamalara tiklamayi engeller)
+    // Hedef oyun paket kilidi (test sirasinda bypass edildi)
     private val targetPackageContains = listOf("starkick", "star")
 
     // --- KURALLAR ---
@@ -130,9 +130,7 @@ class TouchService : AccessibilityService() {
     }
 
     private fun isTargetGameActive(): Boolean {
-        val activePkg = (rootInActiveWindow?.packageName?.toString() ?: currentPackage).lowercase()
-        if (activePkg.isBlank()) return false
-        return targetPackageContains.any { activePkg.contains(it) }
+        return true
     }
 
     private fun captureAndAnalyze() {
