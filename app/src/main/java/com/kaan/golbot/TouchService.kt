@@ -38,36 +38,52 @@ class TouchService : AccessibilityService() {
     private var recognizer: TextRecognizer? = null
     private var windowManager: WindowManager? = null
     private var floatingBar: LinearLayout? = null
+    private var loopRunnable: Runnable? = null
 
-    // Kurallar (internetten kurallar.json ile güncellenir)
-    private var shotKeywords = listOf("KALEYE", "VURACAGIN", "VURACAĞIN", "HALKA DOLUNCA")
-    private var shotXLeft = 0.36f
-    private var shotXRight = 0.64f
-    private var shotY = 0.42f
-
+    // Varsayılan ayarlar (başlatıldığında GitHub'daki kurallar.json ile güncellenir)
+    private var ignoreKeywords = listOf(
+        "VAR'A GÖTÜR", "VARA GOTUR", "VAR'A", "VARA", "VAR",
+        "TEKRAR OYNA", "İKİYE KATLA", "IKIYE KATLA",
+        "15 ALTIN", "ALTIN", "ALTIN HARCA",
+        "HABER VER",
+        "GOLBOT", "BAŞLAT", "BASLAT", "BEKLET", "DURDUR"
+    )
     private var dribbleKeywords = emptyList<String>()
+    private var shotKeywords = listOf(
+        "KALEYE KAYDIR",
+        "KALEYE VURACAGIN", "KALEYE VURACAĞIN",
+        "HALKA DOLUNCA KALEDE",
+        "PARMAĞINI KALEYE", "PARMAGINI KALEYE",
+        "DAR AÇI FRİKİK", "DAR ACI FRIKIK",
+        "ŞUT ÇEK", "SUT CEK"
+    )
+    private var shotXLeft = 0.24f
+    private var shotXRight = 0.45f
+    private var shotY = 0.40f
 
     private var buttonKeywords = listOf(
-        "MAÇA ÇIK", "MACA CIK", "DEVAM", "MAÇA DEVAM ET", "MACA DEVAM ET",
-        "GOLÜ KABUL ET", "GOLU KABUL ET", "BİTİR", "BITIR", "GEÇ", "GEC",
-        "KAFAYLA VUR", "TOPA İLK SEN YETİŞ", "TOPA ILK SEN YETIS",
-        "İLK DOKUNUŞU YAP", "ILK DOKUNUSU YAP",
-        "RAKİPLERİN ÜSTÜNE YÜRÜ", "RAKIPLERIN USTUNE YURU",
-        "TOPUN BAŞINA GEÇ", "TOPUN BASINA GEC", "TOPU SEN AL",
-        "ATIŞI SEN YAP", "ATISI SEN YAP", "DİREKT BİTİR", "DIREKT BITIR",
-        "YİNE ŞUT ÇEK", "YINE SUT CEK", "HAFTAYA HAZIRIM",
-        "GÜNÜ BITIR", "GUNU BITIR", "GÜNÜ BİTİR", "GECEYİ BİTİR", "GECEYI BITIR"
+        "GOLÜ KABUL ET", "GOLU KABUL ET",
+        "MAÇA DEVAM ET", "MACA DEVAM ET",
+        "MAÇA ÇIK", "MACA CIK",
+        "RÖVAŞATA", "ROVASATA",
+        "KONTROL ET",
+        "TOPU SEN AL", "ATIŞI SEN YAP", "ATISI SEN YAP",
+        "SAĞ OL", "SAG OL",
+        "SONRA",
+        "GÜNÜ BİTİR", "GUNU BITIR",
+        "GECEYİ BİTİR", "GECEYI BITIR",
+        "DAR AÇI", "DAR ACI"
     )
     private var scrollKeywords = emptyList<String>()
-
     private var choiceKeywords = listOf(
-        "ŞEHİRDE", "SEHIRDE", "KARAR", "TARAFTAR", "TAKIM", "HOCA",
-        "PROFESYONELL", "MEDYA", "KRİTİK AN", "KRITIK AN", "VAR'A", "VARA"
+        "PROFESYONELL", "TARAFTAR", "MEDYA", "HOCA GÜVENİ", "HOCA GUVENI"
     )
     private var choiceTapX = 0.5f
     private var choiceTapY = 0.89f
-    private var delayAfterAction = 1100L
-    private var delayIdle = 750L
+
+    private var delayBeforeShot = 200L
+    private var delayAfterAction = 1800L
+    private var delayIdle = 1200L
     private var showDebugToast = true
     private var lastToastTime = 0L
 
@@ -80,6 +96,19 @@ class TouchService : AccessibilityService() {
                 Toast.makeText(applicationContext, "GolBot: $msg", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun scheduleNext(ms: Long) {
+        loopRunnable?.let { handler.removeCallbacks(it) }
+        if (!isRunning || isPaused) return
+        val r = Runnable { runGolSequence() }
+        loopRunnable = r
+        handler.postDelayed(r, ms)
+    }
+
+    private fun stopLoop() {
+        loopRunnable?.let { handler.removeCallbacks(it) }
+        loopRunnable = null
     }
 
     override fun onServiceConnected() {
@@ -96,6 +125,7 @@ class TouchService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopLoop()
         removeFloatingBar()
     }
 
@@ -156,10 +186,12 @@ class TouchService : AccessibilityService() {
             ).apply { setMargins(6, 0, 6, 0) }
 
             val startBtn = makeBtn("▶ Başlat", "#2E7D32") {
+                stopLoop()
                 isRunning = true
                 isPaused = false
+                fetchRemoteRules()
                 Toast.makeText(applicationContext, "GolBot Başlatıldı", Toast.LENGTH_SHORT).show()
-                runGolSequence()
+                scheduleNext(600L)
             }
 
             val pauseBtn = makeBtn("⏸ Beklet", "#F57C00") {
@@ -170,13 +202,14 @@ class TouchService : AccessibilityService() {
                         if (isPaused) "GolBot Bekletildi" else "GolBot Devam Ediyor",
                         Toast.LENGTH_SHORT
                     ).show()
-                    if (!isPaused) runGolSequence()
+                    if (isPaused) stopLoop() else scheduleNext(600L)
                 }
             }
 
             val stopBtn = makeBtn("⏹ Durdur", "#C62828") {
                 isRunning = false
                 isPaused = false
+                stopLoop()
                 Toast.makeText(applicationContext, "GolBot Durduruldu", Toast.LENGTH_SHORT).show()
             }
 
@@ -184,7 +217,6 @@ class TouchService : AccessibilityService() {
             bar.addView(pauseBtn, lp)
             bar.addView(stopBtn, lp)
 
-            // Çubuğu parmakla sürükleyip taşıma
             var initialX = 0
             var initialY = 0
             var touchX = 0f
@@ -225,19 +257,21 @@ class TouchService : AccessibilityService() {
     fun fetchRemoteRules() {
         Thread {
             try {
-                val jsonText = URL(CONFIG_URL).readText()
+                val jsonText = URL("$CONFIG_URL?t=${System.currentTimeMillis()}").readText()
                 val obj = JSONObject(jsonText)
 
+                obj.optJSONArray("ignore_keywords")?.let { arr ->
+                    ignoreKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
+                obj.optJSONArray("dribble_keywords")?.let { arr ->
+                    dribbleKeywords = List(arr.length()) { arr.getString(it).uppercase() }
+                }
                 obj.optJSONArray("shot_keywords")?.let { arr ->
                     shotKeywords = List(arr.length()) { arr.getString(it).uppercase() }
                 }
                 shotXLeft = obj.optDouble("shot_x_left", shotXLeft.toDouble()).toFloat()
                 shotXRight = obj.optDouble("shot_x_right", shotXRight.toDouble()).toFloat()
                 shotY = obj.optDouble("shot_y", shotY.toDouble()).toFloat()
-
-                obj.optJSONArray("dribble_keywords")?.let { arr ->
-                    dribbleKeywords = List(arr.length()) { arr.getString(it).uppercase() }
-                }
 
                 obj.optJSONArray("button_keywords")?.let { arr ->
                     buttonKeywords = List(arr.length()) { arr.getString(it).uppercase() }
@@ -250,6 +284,8 @@ class TouchService : AccessibilityService() {
                 }
                 choiceTapX = obj.optDouble("choice_tap_x", choiceTapX.toDouble()).toFloat()
                 choiceTapY = obj.optDouble("choice_tap_y", choiceTapY.toDouble()).toFloat()
+
+                delayBeforeShot = obj.optLong("delay_before_shot_ms", delayBeforeShot)
                 delayAfterAction = obj.optLong("delay_after_action_ms", delayAfterAction)
                 delayIdle = obj.optLong("delay_idle_ms", delayIdle)
                 showDebugToast = obj.optBoolean("show_debug_toast", showDebugToast)
@@ -265,7 +301,7 @@ class TouchService : AccessibilityService() {
     fun tap(x: Float, y: Float, onDone: (() -> Unit)? = null) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 70))
             .build()
         dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -284,15 +320,13 @@ class TouchService : AccessibilityService() {
             .build()
         dispatchGesture(gesture, null, null)
     }
+
     fun swipeDribble(w: Float, h: Float) {
         val y = h * 0.72f
         val path = Path().apply {
-            // 1. Rakip için en sağa
             moveTo(w * 0.50f, y)
             lineTo(w * 0.88f, y)
-            // 2. Rakip için en sola
             lineTo(w * 0.12f, y)
-            // 3. Rakip için tekrar en sağa
             lineTo(w * 0.88f, y)
         }
         val gesture = GestureDescription.Builder()
@@ -301,17 +335,8 @@ class TouchService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    
-        
-    
-
-    fun waitMs(ms: Long, next: () -> Unit) {
-        handler.postDelayed(next, ms)
-    }
-
     fun runGolSequence() {
         if (!isRunning || isPaused) return
-        fetchRemoteRules()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -332,23 +357,23 @@ class TouchService : AccessibilityService() {
                                     processScreen(bitmap)
                                 } else {
                                     debugToast("Ekran bos geldi")
-                                    waitMs(delayIdle) { runGolSequence() }
+                                    scheduleNext(delayIdle)
                                 }
                             } catch (e: Exception) {
                                 debugToast("Bitmap hatasi")
-                                waitMs(delayIdle) { runGolSequence() }
+                                scheduleNext(delayIdle)
                             }
                         }
 
                         override fun onFailure(errorCode: Int) {
                             debugToast("Ekran alinamiyor (Kod: $errorCode)")
-                            waitMs(delayIdle) { runGolSequence() }
+                            scheduleNext(delayIdle)
                         }
                     }
                 )
             } catch (e: Exception) {
                 debugToast("Izin hatasi")
-                waitMs(delayIdle) { runGolSequence() }
+                scheduleNext(delayIdle)
             }
         }
     }
@@ -360,7 +385,7 @@ class TouchService : AccessibilityService() {
             try {
                 recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             } catch (_: Exception) {}
-            waitMs(delayIdle) { runGolSequence() }
+            scheduleNext(delayIdle)
             return
         }
 
@@ -373,26 +398,53 @@ class TouchService : AccessibilityService() {
                 var actionTaken = false
                 val fullText = visionText.text.uppercase()
 
-                // 1. Öncelik: Top Sürme / Çalım (Sağa-Sola Kaydırma)
+                // 0. Kesin Kontrol: Sadece Ana Menüdeki Yeşil "MAÇA ÇIK" Butonu
+                val btnX = (w * 0.25f).toInt().coerceIn(0, bitmap.width - 1)
+                val btnY = (h * 0.74f).toInt().coerceIn(0, bitmap.height - 1)
+                val pixel = bitmap.getPixel(btnX, btnY)
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+
+                val isGreenButton = (g > 110 && g > r + 40 && g > b + 20)
+                if (isGreenButton && (fullText.contains("SIRADAKİ MAÇ") || fullText.contains("SIRADAKI MAC") || fullText.contains("MAÇA ÇIK") || fullText.contains("MACA CIK"))) {
+                    debugToast("Yesil MAÇA ÇIK algilandi!")
+                    tap(btnX.toFloat(), btnY.toFloat())
+                    bitmap.recycle()
+                    scheduleNext(delayAfterAction)
+                    return@addOnSuccessListener
+                }
+
+                // 1. Öncelik: Top Sürme / Çalım
                 if (dribbleKeywords.any { fullText.contains(it) }) {
                     debugToast("Top suruluyor!")
                     swipeDribble(w, h)
                     actionTaken = true
                 }
 
-                // 2. Öncelik: 3D Şut / Frikik / Penaltı Ekranı
+                // 2. Öncelik: 3D Şut / Frikik / Penaltı
                 if (!actionTaken && shotKeywords.any { fullText.contains(it) }) {
                     val targetX = if (Math.random() > 0.5) w * shotXLeft else w * shotXRight
                     val targetY = h * shotY
-                    debugToast("Sut cekiliyor!")
-                    tap(targetX, targetY)
-                    actionTaken = true
+                    debugToast("Pozisyon algilandi, bekleniyor...")
+                    bitmap.recycle()
+                    handler.postDelayed({
+                        if (isRunning && !isPaused) {
+                            debugToast("Sut cekiliyor!")
+                            tap(targetX, targetY)
+                        }
+                        scheduleNext(delayAfterAction)
+                    }, delayBeforeShot)
+                    return@addOnSuccessListener
                 }
 
-                // 3. Öncelik: Doğrudan tıklanacak tüm yeşil ve beyaz buton yazıları
+                // 3. Öncelik: Doğrudan tıklanacak butonlar (ignoreKeywords hariç)
                 if (!actionTaken) {
                     for (block in visionText.textBlocks) {
                         val t = block.text.uppercase()
+                        if (ignoreKeywords.any { t.contains(it) }) {
+                            continue
+                        }
                         if (buttonKeywords.any { t.contains(it) }) {
                             val box = block.boundingBox
                             if (box != null) {
@@ -412,7 +464,7 @@ class TouchService : AccessibilityService() {
                     actionTaken = true
                 }
 
-                // 5. Öncelik: Şehirde / Menajer / Maç İçi Karar Ekranı
+                // 5. Öncelik: Karar Ekranı
                 if (!actionTaken && choiceKeywords.any { fullText.contains(it) }) {
                     debugToast("Karar secildi")
                     tap(w * choiceTapX, h * choiceTapY)
@@ -424,12 +476,12 @@ class TouchService : AccessibilityService() {
                 }
 
                 bitmap.recycle()
-                waitMs(if (actionTaken) delayAfterAction else delayIdle) { runGolSequence() }
+                scheduleNext(if (actionTaken) delayAfterAction else delayIdle)
             }
             .addOnFailureListener {
                 debugToast("OCR hatasi")
                 bitmap.recycle()
-                waitMs(delayIdle) { runGolSequence() }
+                scheduleNext(delayIdle)
             }
     }
 }
