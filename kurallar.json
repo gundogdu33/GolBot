@@ -1,44 +1,30 @@
 {
-  "ignore_keywords": [
-    "VAR'A GÖTÜR", "VARA GOTUR", "VAR'A", "VARA", "VAR",
-    "TEKRAR OYNA", "İKİYE KATLA", "IKIYE KATLA",
-    "15 ALTIN", "ALTIN", "ALTIN HARCA",
-    "HABER VER",
-    "GOLBOT", "BAŞLAT", "BASLAT", "BEKLET", "DURDUR"
+  "ignoreKeywords": [
+    "STARTING", "XI", "GOLD", "COIN", "TRY AGAIN", "REPLAY IT", "REPLAY",
+    "WATCH AD", "WATCH", "SHOP", "DUEL", "QUICK", "DOUBLE IT",
+    "GO TO VAR", "VAR", "BUY", "OFFER", "GOLBOT", "15", "20", "30", "50"
   ],
-  "dribble_keywords": [],
-  "shot_keywords": [
-    "KALEYE KAYDIR",
-    "KALEYE VURACAGIN", "KALEYE VURACAĞIN",
-    "HALKA DOLUNCA KALEDE",
-    "PARMAĞINI KALEYE", "PARMAGINI KALEYE",
-    "DAR AÇI FRİKİK", "DAR ACI FRIKIK",
-    "ŞUT ÇEK", "SUT CEK"
+  "badGreenKeywords": [
+    "GOLD", "COIN", "VAR", "REPLAY", "WATCH", "AD",
+    "15", "20", "30", "50", "BUY", "SHOP", "TRY AGAIN"
   ],
-  "shot_x_left": 0.24,
-  "shot_x_right": 0.45,
-  "shot_y": 0.40,
-  "button_keywords": [
-    "GOLÜ KABUL ET", "GOLU KABUL ET",
-    "MAÇA DEVAM ET", "MACA DEVAM ET",
-    "MAÇA ÇIK", "MACA CIK",
-    "RÖVAŞATA", "ROVASATA",
-    "KONTROL ET",
-    "TOPU SEN AL", "ATIŞI SEN YAP", "ATISI SEN YAP",
-    "SAĞ OL", "SAG OL",
-    "SONRA",
-    "GÜNÜ BİTİR", "GUNU BITIR",
-    "GECEYİ BİTİR", "GECEYI BITIR",
-    "DAR AÇI", "DAR ACI"
+  "buttonKeywords": [
+    "END THE DAY", "END DAY", "NEXT DAY",
+    "START", "ACCEPT THE GOAL", "ACCEPT GOAL",
+    "TAKE THE PASS AND SHOOT", "PASS AND SHOOT", "CONTROL IT",
+    "HIT THE BACK OF THE NET", "BACK OF THE NET", "TAKE THE SHOT",
+    "PLAY ON", "RESUME MATCH", "CONTINUE MATCH", "PLAY MATCH",
+    "NEXT MATCH", "RESUME", "CONTINUE", "ACCEPT", "LATER",
+    "SKIP", "NEXT", "DONE", "PROCEED", "CLAIM", "OK",
+    "RUN WITH IT", "FINISH IT"
   ],
-  "scroll_keywords": [],
-  "choice_keywords": [
-    "PROFESYONELL", "TARAFTAR", "MEDYA", "HOCA GÜVENİ", "HOCA GUVENI"
+  "choiceKeywords": [
+    "IN THE MATCH", "KEY MOMENT", "MOMENT", "PROFESSIONAL",
+    "INTERVIEW", "DECISION", "CROSS?", "RUN",
+    "FAMILY", "VISIT", "WARNING", "FATHER", "COACH", "AGENT", "TEAM"
   ],
-  "choice_tap_x": 0.5,
-  "choice_tap_y": 0.89,
-  "delay_before_shot_ms": 200,
-  "delay_after_action_ms": 1800,
-  "delay_idle_ms": 1200,
-  "show_debug_toast": true
+  "dribbleKeywords": [
+    "HOLD AND DRAG", "BEAT YOUR MAN", "LEFT OR RIGHT",
+    "WING DRIBBLE", "HOLD & DRAG", "BEAT"
+  ]
 }
