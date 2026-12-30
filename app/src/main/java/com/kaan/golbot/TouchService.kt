@@ -12,9 +12,20 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+
+import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Core
+import org.opencv.core.Mat
+import org.opencv.core.MatOfPoint
+import org.opencv.core.Rect
+import org.opencv.core.Scalar
+import org.opencv.imgproc.Imgproc
+
 import java.util.concurrent.Executors
 
 class TouchService : AccessibilityService() {
@@ -49,6 +60,12 @@ class TouchService : AccessibilityService() {
         val action: String
     )
 
+    private data class VisualAnalysis(
+        val greenRatio: Double,
+        val whiteCandidates: Int,
+        val likelyGoalRegion: Rect?
+    )
+
     private val handler = Handler(Looper.getMainLooper())
 
     private val screenshotExecutor =
@@ -61,6 +78,9 @@ class TouchService : AccessibilityService() {
 
     @Volatile
     private var screenshotBusy = false
+
+    @Volatile
+    private var openCvReady = false
 
     private var lastTapText = ""
     private var lastTapTime = 0L
@@ -84,7 +104,19 @@ class TouchService : AccessibilityService() {
         super.onServiceConnected()
 
         instance = this
-        status = "GolBot bağlantısı kuruldu"
+
+        openCvReady = try {
+            OpenCVLoader.initLocal()
+        } catch (e: Exception) {
+            Log.e("GolBot", "OpenCV başlatılamadı", e)
+            false
+        }
+
+        status = if (openCvReady) {
+            "OCR ve OpenCV hazır"
+        } else {
+            "OCR hazır - OpenCV başlatılamadı"
+        }
 
         Log.d("GolBot", status)
     }
@@ -93,7 +125,6 @@ class TouchService : AccessibilityService() {
         if (instance !== this) return
 
         isRunning = true
-
         handler.removeCallbacks(loopRunnable)
 
         status = "GolBot çalışıyor"
@@ -105,12 +136,9 @@ class TouchService : AccessibilityService() {
 
     fun stopBot() {
         isRunning = false
-
         handler.removeCallbacks(loopRunnable)
 
         status = "GolBot durduruldu"
-
-        Log.d("GolBot", status)
     }
 
     private fun takeGameScreenshot() {
@@ -152,11 +180,7 @@ class TouchService : AccessibilityService() {
                             analyzeScreen(bitmap)
 
                         } catch (e: Exception) {
-                            Log.e(
-                                "GolBot",
-                                "Görüntü hatası",
-                                e
-                            )
+                            Log.e("GolBot", "Görüntü hatası", e)
 
                             bitmap?.recycle()
                             screenshotBusy = false
@@ -185,12 +209,19 @@ class TouchService : AccessibilityService() {
             return
         }
 
-        val pitchDetected = looksLikePitch(bitmap)
+        val visual = if (openCvReady) {
+            analyzeVisualFrame(bitmap)
+        } else {
+            null
+        }
+
+        val pitchDetected = visual?.greenRatio?.let {
+            it > 0.20
+        } ?: looksLikePitch(bitmap)
 
         val image = InputImage.fromBitmap(bitmap, 0)
 
         recognizer.process(image)
-
             .addOnSuccessListener { result ->
 
                 if (!isRunning) {
@@ -200,34 +231,167 @@ class TouchService : AccessibilityService() {
                 val decision = analyzeGameDecision(result.text)
 
                 if (decision != null) {
-
-                    showDecision(decision)
-
+                    showDecision(decision, visual)
                     return@addOnSuccessListener
                 }
 
                 if (pitchDetected) {
+                    status = buildString {
+                        append("Saha algılandı")
 
-                    status = "Saha algılandı - talimat bekleniyor"
+                        if (visual != null) {
+                            append(" | Beyaz aday: ")
+                            append(visual.whiteCandidates)
+                        }
+
+                        append(" | Talimat bekleniyor")
+                    }
 
                     return@addOnSuccessListener
                 }
 
                 analyzeMenu(result.text)
             }
-
             .addOnFailureListener { error ->
-
                 status = "OCR hatası: ${error.message}"
-
                 Log.e("GolBot", status, error)
             }
-
             .addOnCompleteListener {
-
                 bitmap.recycle()
                 screenshotBusy = false
             }
+    }
+
+    // OPEN CV GÖRÜNTÜ ANALİZİ
+
+    private fun analyzeVisualFrame(
+        bitmap: Bitmap
+    ): VisualAnalysis? {
+
+        val rgba = Mat()
+        val hsv = Mat()
+        val greenMask = Mat()
+        val whiteMask = Mat()
+        val upperWhiteMask = Mat()
+        val hierarchy = Mat()
+
+        val contours = ArrayList<MatOfPoint>()
+
+        try {
+            Utils.bitmapToMat(bitmap, rgba)
+
+            Imgproc.cvtColor(
+                rgba,
+                hsv,
+                Imgproc.COLOR_RGBA2HSV
+            )
+
+            // Yeşil saha alanlarını ayır.
+            Core.inRange(
+                hsv,
+                Scalar(30.0, 35.0, 35.0),
+                Scalar(100.0, 255.0, 255.0),
+                greenMask
+            )
+
+            val totalPixels =
+                greenMask.rows() * greenMask.cols()
+
+            val greenPixels =
+                Core.countNonZero(greenMask)
+
+            val greenRatio =
+                if (totalPixels > 0) {
+                    greenPixels.toDouble() / totalPixels
+                } else {
+                    0.0
+                }
+
+            // Beyaz alanları ayır.
+            Core.inRange(
+                hsv,
+                Scalar(0.0, 0.0, 170.0),
+                Scalar(180.0, 75.0, 255.0),
+                whiteMask
+            )
+
+            // Üst bölümdeki beyaz bölgeleri incele.
+            val upperHeight =
+                (whiteMask.rows() * 0.80).toInt()
+                    .coerceAtLeast(1)
+
+            val upperRegion = whiteMask.submat(
+                0,
+                upperHeight,
+                0,
+                whiteMask.cols()
+            )
+
+            upperRegion.copyTo(upperWhiteMask)
+            upperRegion.release()
+
+            Imgproc.findContours(
+                upperWhiteMask,
+                contours,
+                hierarchy,
+                Imgproc.RETR_EXTERNAL,
+                Imgproc.CHAIN_APPROX_SIMPLE
+            )
+
+            val candidates = contours.mapNotNull { contour ->
+
+                val area = Imgproc.contourArea(contour)
+
+                if (area < 35.0) {
+                    return@mapNotNull null
+                }
+
+                val rect = Imgproc.boundingRect(contour)
+
+                if (rect.width < 3 || rect.height < 3) {
+                    return@mapNotNull null
+                }
+
+                rect
+            }
+
+            val largestCandidate =
+                candidates.maxByOrNull {
+                    it.width.toLong() * it.height.toLong()
+                }
+
+            val result = VisualAnalysis(
+                greenRatio = greenRatio,
+                whiteCandidates = candidates.size,
+                likelyGoalRegion = largestCandidate
+            )
+
+            Log.d(
+                "GolBot",
+                "Görüntü analizi: " +
+                    "Yeşil=${"%.2f".format(greenRatio)}, " +
+                    "Beyaz aday=${candidates.size}, " +
+                    "Üst bölge=${largestCandidate?.toString()}"
+            )
+
+            return result
+
+        } catch (e: Exception) {
+            Log.e("GolBot", "OpenCV analiz hatası", e)
+            return null
+
+        } finally {
+            rgba.release()
+            hsv.release()
+            greenMask.release()
+            whiteMask.release()
+            upperWhiteMask.release()
+            hierarchy.release()
+
+            contours.forEach {
+                it.release()
+            }
+        }
     }
 
     // POZİSYON KARAR MOTORU
@@ -246,8 +410,8 @@ class TouchService : AccessibilityService() {
 
                 GameDecision(
                     PositionType.NORMAL_SHOT,
-                    "Şut talimatı",
-                    "Kale ve kaleci konumu analiz edilmeli"
+                    "Normal şut",
+                    "Kale ve kaleci analizi gerekli"
                 )
 
             t.contains("FREE KICK") ->
@@ -255,7 +419,7 @@ class TouchService : AccessibilityService() {
                 GameDecision(
                     PositionType.FREE_KICK,
                     "Frikik",
-                    "Baraj ve kaleci analiz edilmeli"
+                    "Baraj ve kaleci analizi gerekli"
                 )
 
             t.contains("PENALTY") ->
@@ -263,7 +427,7 @@ class TouchService : AccessibilityService() {
                 GameDecision(
                     PositionType.PENALTY,
                     "Penaltı",
-                    "Kalecinin konumu analiz edilmeli"
+                    "Kaleci analizi gerekli"
                 )
 
             t.contains("BICYCLE KICK") ||
@@ -272,7 +436,7 @@ class TouchService : AccessibilityService() {
                 GameDecision(
                     PositionType.BICYCLE_KICK,
                     "Rövaşata",
-                    "Zamanlama halkası takip edilmeli"
+                    "Zamanlama halkası analizi gerekli"
                 )
 
             t.contains("DRIBBLE") ||
@@ -283,7 +447,7 @@ class TouchService : AccessibilityService() {
                 GameDecision(
                     PositionType.DRIBBLE,
                     "Çalım",
-                    "Rakiplerin konumuna göre boş taraf seçilmeli"
+                    "Rakip konumları analizi gerekli"
                 )
 
             t.contains("TAKE THE PASS AND SHOOT") ->
@@ -291,7 +455,7 @@ class TouchService : AccessibilityService() {
                 GameDecision(
                     PositionType.PASS,
                     "Pas al ve şut çek",
-                    "Önce pas kontrolü, ardından şut"
+                    "Pas ve şut aşaması"
                 )
 
             t.contains("CONTROL IT") ->
@@ -332,21 +496,27 @@ class TouchService : AccessibilityService() {
         }
     }
 
-    // Kararı ekranda ve günlükte gösterir.
-    private fun showDecision(decision: GameDecision) {
+    private fun showDecision(
+        decision: GameDecision,
+        visual: VisualAnalysis?
+    ) {
 
         val key = decision.type.name
 
-        status =
-            "Pozisyon: ${decision.instruction} | ${decision.action}"
+        status = buildString {
+            append("Pozisyon: ")
+            append(decision.instruction)
+            append(" | ")
+            append(decision.action)
+
+            if (visual != null) {
+                append(" | Beyaz aday: ")
+                append(visual.whiteCandidates)
+            }
+        }
 
         if (lastDecision != key) {
-
-            Log.d(
-                "GolBot",
-                "YENİ KARAR: $status"
-            )
-
+            Log.d("GolBot", "YENİ KARAR: $status")
             lastDecision = key
         }
     }
@@ -379,7 +549,6 @@ class TouchService : AccessibilityService() {
             return
         }
 
-        // Menü düğmesinin koordinatı OCR metin bloğundan alınır.
         status = "Menü metni algılandı: $selected"
 
         Log.d("GolBot", status)
@@ -415,8 +584,6 @@ class TouchService : AccessibilityService() {
             .trim()
     }
 
-    // SAHA ALGILAMA
-
     private fun looksLikePitch(bitmap: Bitmap): Boolean {
 
         val width = bitmap.width
@@ -427,15 +594,8 @@ class TouchService : AccessibilityService() {
         var greenPixels = 0
         var checkedPixels = 0
 
-        val startY = height / 5
-        val endY = height * 4 / 5
-
-        val startX = width / 10
-        val endX = width * 9 / 10
-
-        for (y in startY until endY step 8) {
-
-            for (x in startX until endX step 8) {
+        for (y in height / 5 until height * 4 / 5 step 8) {
+            for (x in width / 10 until width * 9 / 10 step 8) {
 
                 val pixel = bitmap.getPixel(x, y)
 
@@ -460,9 +620,6 @@ class TouchService : AccessibilityService() {
         return greenPixels.toFloat() /
             checkedPixels > 0.20f
     }
-
-    // DOKUNMA ALTYAPISI
-    // Karar motoru henüz rastgele dokunma göndermez.
 
     private fun tap(x: Float, y: Float): Boolean {
 
