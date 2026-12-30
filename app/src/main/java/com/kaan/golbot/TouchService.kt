@@ -6,11 +6,13 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
+import android.graphics.Point
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 
 import com.google.mlkit.vision.common.InputImage
@@ -62,7 +64,16 @@ class TouchService : AccessibilityService() {
         val likelyGoalRegion: Rect?,
         val likelyKeeperRegion: Rect?,
         val shotTargetX: Float?,
-        val shotTargetY: Float?
+        val shotTargetY: Float?,
+        val screenshotWidth: Int,
+        val screenshotHeight: Int
+    )
+
+    private data class ScreenPoint(
+        val x: Float,
+        val y: Float,
+        val screenWidth: Int,
+        val screenHeight: Int
     )
 
     private data class GameDecision(
@@ -303,7 +314,6 @@ class TouchService : AccessibilityService() {
                 Imgproc.COLOR_RGB2HSV
             )
 
-            // Yeşil saha alanlarını ayır.
             Core.inRange(
                 hsv,
                 Scalar(30.0, 35.0, 35.0),
@@ -324,7 +334,6 @@ class TouchService : AccessibilityService() {
                     0.0
                 }
 
-            // Beyaz kale ve çizgi adayları.
             Core.inRange(
                 hsv,
                 Scalar(0.0, 0.0, 170.0),
@@ -371,7 +380,6 @@ class TouchService : AccessibilityService() {
                 rect
             }
 
-            // Kale olabilecek bölgeleri filtrele.
             val goalCandidates = candidates.filter { rect ->
 
                 val ratio =
@@ -396,7 +404,6 @@ class TouchService : AccessibilityService() {
 
             if (goal != null) {
 
-                // Kaleci adayı olabilecek renkli alanları bul.
                 Core.inRange(
                     hsv,
                     Scalar(0.0, 45.0, 35.0),
@@ -404,7 +411,6 @@ class TouchService : AccessibilityService() {
                     personMask
                 )
 
-                // Yeşil saha ve beyaz çizgileri çıkar.
                 Core.bitwise_not(
                     greenMask,
                     notGreenMask
@@ -494,7 +500,6 @@ class TouchService : AccessibilityService() {
                     it.width.toLong() * it.height.toLong()
                 }
 
-                // Kaleci adayı varsa ters tarafa hedef hesapla.
                 if (keeper != null) {
 
                     val goalCenter =
@@ -537,7 +542,9 @@ class TouchService : AccessibilityService() {
                 likelyGoalRegion = goal,
                 likelyKeeperRegion = keeper,
                 shotTargetX = targetX,
-                shotTargetY = targetY
+                shotTargetY = targetY,
+                screenshotWidth = bitmap.width,
+                screenshotHeight = bitmap.height
             )
 
         } catch (e: Exception) {
@@ -565,6 +572,70 @@ class TouchService : AccessibilityService() {
             keeperContours.forEach {
                 it.release()
             }
+        }
+    }
+
+    // EKRAN KOORDİNATI EŞLEŞTİRME
+
+    private fun mapScreenshotPointToScreen(
+        x: Float,
+        y: Float,
+        screenshotWidth: Int,
+        screenshotHeight: Int
+    ): ScreenPoint? {
+
+        if (
+            screenshotWidth <= 0 ||
+            screenshotHeight <= 0 ||
+            x < 0f ||
+            y < 0f ||
+            x >= screenshotWidth ||
+            y >= screenshotHeight
+        ) {
+            return null
+        }
+
+        return try {
+            val windowManager =
+                getSystemService(WINDOW_SERVICE) as WindowManager
+
+            val displaySize = Point()
+
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealSize(displaySize)
+
+            val screenWidth = displaySize.x
+            val screenHeight = displaySize.y
+
+            if (screenWidth <= 0 || screenHeight <= 0) {
+                return null
+            }
+
+            val mappedX =
+                x * screenWidth.toFloat() / screenshotWidth
+
+            val mappedY =
+                y * screenHeight.toFloat() / screenshotHeight
+
+            if (
+                mappedX < 0f ||
+                mappedY < 0f ||
+                mappedX >= screenWidth ||
+                mappedY >= screenHeight
+            ) {
+                return null
+            }
+
+            ScreenPoint(
+                x = mappedX,
+                y = mappedY,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight
+            )
+
+        } catch (e: Exception) {
+            Log.e("GolBot", "Koordinat eşleştirme hatası", e)
+            null
         }
     }
 
@@ -690,14 +761,45 @@ class TouchService : AccessibilityService() {
                 append(" | Kaleci adayı: ")
                 append(visual.keeperCandidates)
 
-                if (visual.shotTargetX != null) {
-                    append(" | Hedef: ")
+                if (
+                    visual.shotTargetX != null &&
+                    visual.shotTargetY != null
+                ) {
+                    append(" | Görüntü hedefi: ")
                     append(visual.shotTargetX.toInt())
                     append(",")
-                    append(visual.shotTargetY?.toInt())
+                    append(visual.shotTargetY.toInt())
+
+                    val screenPoint =
+                        mapScreenshotPointToScreen(
+                            visual.shotTargetX,
+                            visual.shotTargetY,
+                            visual.screenshotWidth,
+                            visual.screenshotHeight
+                        )
+
+                    if (screenPoint != null) {
+                        append(" | Telefon hedefi: ")
+                        append(screenPoint.x.toInt())
+                        append(",")
+                        append(screenPoint.y.toInt())
+
+                        append(" | Ekran: ")
+                        append(screenPoint.screenWidth)
+                        append("x")
+                        append(screenPoint.screenHeight)
+
+                        append(" | Koordinat eşleşmesi: GEÇERLİ")
+                    } else {
+                        append(" | Koordinat eşleşmesi: GEÇERSİZ")
+                    }
                 } else {
                     append(" | Şut hedefi bekleniyor")
                 }
+
+                append(" | Oto dokunma: KAPALI")
+            } else {
+                append(" | Görsel analiz bekleniyor")
             }
         }
 
@@ -806,6 +908,9 @@ class TouchService : AccessibilityService() {
         return greenPixels.toFloat() /
             checkedPixels > 0.20f
     }
+
+    // Şimdilik otomatik şut için kullanılmıyor.
+    // Koordinat eşleşmesi doğrulanana kadar dokunma kapalı.
 
     private fun tap(x: Float, y: Float): Boolean {
 
