@@ -1,17 +1,44 @@
-// 0. Kesin Kontrol: Sadece Ana Menüdeki Yeşil "MAÇA ÇIK" Butonu
-val btnX = (w * 0.25f).toInt()
-val btnY = (h * 0.74f).toInt()
-val pixel = bitmap.getPixel(btnX, btnY)
-val r = Color.red(pixel)
-val g = Color.green(pixel)
-val b = Color.blue(pixel)
-
-// Eğer (0.25, 0.74) noktası belirgin yeşilse ve ekranda "SIRADAKİ MAÇ" veya "MAÇA ÇIK" varsa
-val isGreenButton = (g > 110 && g > r + 40 && g > b + 20)
-if (isGreenButton && (fullText.contains("SIRADAKİ MAÇ") || fullText.contains("SIRADAKI MAC") || fullText.contains("MAÇA ÇIK") || fullText.contains("MACA CIK"))) {
-    debugToast("Yesil MAÇA ÇIK algilandi!")
-    tap(btnX.toFloat(), btnY.toFloat())
-    bitmap.recycle()
-    scheduleNext(delayAfterAction)
-    return@addOnSuccessListener
+{
+  "ignore_keywords": [
+    "VAR'A GÖTÜR", "VARA GOTUR", "VAR'A", "VARA", "VAR",
+    "TEKRAR OYNA", "İKİYE KATLA", "IKIYE KATLA",
+    "15 ALTIN", "ALTIN", "ALTIN HARCA",
+    "HABER VER",
+    "GOLBOT", "BAŞLAT", "BASLAT", "BEKLET", "DURDUR"
+  ],
+  "dribble_keywords": [],
+  "shot_keywords": [
+    "KALEYE KAYDIR",
+    "KALEYE VURACAGIN", "KALEYE VURACAĞIN",
+    "HALKA DOLUNCA KALEDE",
+    "PARMAĞINI KALEYE", "PARMAGINI KALEYE",
+    "DAR AÇI FRİKİK", "DAR ACI FRIKIK",
+    "ŞUT ÇEK", "SUT CEK"
+  ],
+  "shot_x_left": 0.24,
+  "shot_x_right": 0.45,
+  "shot_y": 0.40,
+  "button_keywords": [
+    "GOLÜ KABUL ET", "GOLU KABUL ET",
+    "MAÇA DEVAM ET", "MACA DEVAM ET",
+    "MAÇA ÇIK", "MACA CIK",
+    "RÖVAŞATA", "ROVASATA",
+    "KONTROL ET",
+    "TOPU SEN AL", "ATIŞI SEN YAP", "ATISI SEN YAP",
+    "SAĞ OL", "SAG OL",
+    "SONRA",
+    "GÜNÜ BİTİR", "GUNU BITIR",
+    "GECEYİ BİTİR", "GECEYI BITIR",
+    "DAR AÇI", "DAR ACI"
+  ],
+  "scroll_keywords": [],
+  "choice_keywords": [
+    "PROFESYONELL", "TARAFTAR", "MEDYA", "HOCA GÜVENİ", "HOCA GUVENI"
+  ],
+  "choice_tap_x": 0.5,
+  "choice_tap_y": 0.89,
+  "delay_before_shot_ms": 200,
+  "delay_after_action_ms": 1800,
+  "delay_idle_ms": 1200,
+  "show_debug_toast": true
 }
