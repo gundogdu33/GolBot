@@ -283,7 +283,7 @@ class TouchService : AccessibilityService() {
             Imgproc.cvtColor(
                 rgba,
                 hsv,
-                Imgproc.COLOR_RGBA2HSV
+                Imgproc.COLOR_RGB2HSV
             )
 
             // Yeşil saha alanlarını ayır.
