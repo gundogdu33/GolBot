@@ -1,4 +1,3 @@
-
 package com.kaan.golbot
 
 import android.content.Intent
@@ -15,7 +14,6 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
-
     private var pendingStart: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -23,28 +21,24 @@ class MainActivity : AppCompatActivity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(64, 120, 64, 64)
+            setPadding(48, 96, 48, 48)
         }
 
         val title = TextView(this).apply {
             text = "GolBot Kontrol Paneli"
-            textSize = 24f
+            textSize = 22f
             setPadding(0, 0, 0, 48)
         }
 
         val btnPerm = Button(this).apply {
-            text = "1. Erişilebilirlik İznini Aç"
-
+            text = "1. Erişilebilirlik İzni"
             setOnClickListener {
-                startActivity(
-                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                )
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
 
         val btnStart = Button(this).apply {
-            text = "2. Botu Başlat (5 sn sonra)"
-
+            text = "2. Botu Başlat (5 sn)"
             setOnClickListener {
                 val svc = TouchService.instance
 
@@ -69,7 +63,7 @@ class MainActivity : AppCompatActivity() {
 
                 val task = Runnable {
                     if (TouchService.instance === svc) {
-                        svc.startBot()
+                        TouchService.startBot()
 
                         Toast.makeText(
                             this@MainActivity,
@@ -94,14 +88,13 @@ class MainActivity : AppCompatActivity() {
 
         val btnStop = Button(this).apply {
             text = "3. Botu Durdur"
-
             setOnClickListener {
                 pendingStart?.let {
                     handler.removeCallbacks(it)
                 }
                 pendingStart = null
 
-                TouchService.instance?.stopBot()
+                TouchService.stopBot()
                 TouchService.isRunning = false
 
                 Toast.makeText(
@@ -124,7 +117,6 @@ class MainActivity : AppCompatActivity() {
         pendingStart?.let {
             handler.removeCallbacks(it)
         }
-
         pendingStart = null
         super.onDestroy()
     }
