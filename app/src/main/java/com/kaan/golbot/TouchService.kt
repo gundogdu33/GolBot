@@ -11,8 +11,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 class TouchService : AccessibilityService() {
 
+    companion object {
+        var instance: TouchService? = null
+        var isRunning: Boolean = false
+    }
+
     private val handler = Handler(Looper.getMainLooper())
-    private var isRunning = false
     private var shotAttempts = 0
 
     // --- KURALLAR (PC'deki son surumle birebir ayni) ---
@@ -51,7 +55,10 @@ class TouchService : AccessibilityService() {
 
     private val loopRunnable = object : Runnable {
         override fun run() {
-            if (!isRunning) return
+            if (!isRunning) {
+                handler.postDelayed(this, 500L)
+                return
+            }
             val delayMs = processScreen()
             handler.postDelayed(this, delayMs)
         }
@@ -59,6 +66,7 @@ class TouchService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         isRunning = true
         handler.post(loopRunnable)
     }
@@ -75,6 +83,7 @@ class TouchService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        instance = null
         handler.removeCallbacks(loopRunnable)
     }
 
