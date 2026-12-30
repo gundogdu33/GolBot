@@ -1,4 +1,3 @@
-
 package com.kaan.golbot
 
 import android.accessibilityservice.AccessibilityService
@@ -6,10 +5,9 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import com.google.mlkit.vision.common.InputImage
@@ -20,448 +18,320 @@ import java.util.concurrent.Executors
 class TouchService : AccessibilityService() {
 
     companion object {
-        const val TAG = "GolBot"
-
-        @Volatile
         var instance: TouchService? = null
-
-        @Volatile
-        var isRunning = false
+        var isRunning: Boolean = false
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private val recognizer =
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-
-    @Volatile
     private var isProcessing = false
+    private var processingStartedAt = 0L
+    private var currentPackage = ""
+    private var shotAttempts = 0
 
-    private var loopScheduled = false
-    private var lastActionTime = 0L
-    private var lastScreenText = ""
-    private var sameScreenCount = 0
+    // Hedef oyun paket kilidi (sehir/baska uygulamalara tiklamayi engeller)
+    private val targetPackageContains = listOf("starkick", "star")
+
+    // --- KURALLAR ---
+    private val ignoreKeywords = listOf(
+        "STARTING", "XI", "GOLD", "COIN", "TRY AGAIN", "REPLAY IT", "REPLAY",
+        "WATCH AD", "WATCH", "SHOP", "DUEL", "QUICK", "DOUBLE IT",
+        "GO TO VAR", "VAR", "BUY", "OFFER", "GOLBOT", "15", "20", "30", "50",
+        "CITY", "TOWN", "MAP", "TRAVEL", "STORE", "SETTINGS"
+    )
+
+    private val badKeywords = listOf(
+        "GOLD", "COIN", "VAR", "REPLAY", "WATCH", "AD",
+        "15", "20", "30", "50", "BUY", "SHOP", "TRY AGAIN"
+    )
+
+    private val buttonKeywords = listOf(
+        "END THE DAY", "END DAY", "NEXT DAY",
+        "START", "ACCEPT THE GOAL", "ACCEPT GOAL",
+        "TAKE THE PASS AND SHOOT", "PASS AND SHOOT", "CONTROL IT",
+        "HIT THE BACK OF THE NET", "BACK OF THE NET", "TAKE THE SHOT",
+        "PLAY ON", "RESUME MATCH", "CONTINUE MATCH", "PLAY MATCH",
+        "NEXT MATCH", "RESUME", "CONTINUE", "ACCEPT",
+        "SKIP", "DONE", "PROCEED", "CLAIM",
+        "RUN WITH IT", "FINISH IT"
+    )
+
+    private val choiceKeywords = listOf(
+        "IN THE MATCH", "KEY MOMENT", "MOMENT", "PROFESSIONAL",
+        "INTERVIEW", "DECISION", "CROSS?", "RUN",
+        "FAMILY", "WARNING", "FATHER", "COACH", "AGENT"
+    )
+
+    private val dribbleKeywords = listOf(
+        "HOLD AND DRAG", "BEAT YOUR MAN", "LEFT OR RIGHT",
+        "WING DRIBBLE", "HOLD & DRAG", "BEAT"
+    )
 
     private val loopRunnable = object : Runnable {
         override fun run() {
-            loopScheduled = false
-
-            if (!isRunning) return
-
-            if (!isProcessing) {
+            val now = SystemClock.elapsedRealtime()
+            if (isProcessing && now - processingStartedAt > 8000L) {
+                isProcessing = false
+            }
+            if (isRunning && !isProcessing && isTargetGameActive()) {
                 captureAndAnalyze()
             }
-
-            scheduleLoop(1000L)
+            handler.postDelayed(this, 650L)
         }
     }
-
-    private val safeButtons = listOf(
-        "PLAY MATCH",
-        "NEXT MATCH",
-        "KICK OFF",
-        "MATCHDAY",
-        "END THE DAY",
-        "END DAY",
-        "NEXT DAY",
-        "ACCEPT THE GOAL",
-        "ACCEPT GOAL",
-        "CONTINUE MATCH",
-        "RESUME MATCH",
-        "PLAY ON",
-        "NEXT",
-        "CONTINUE",
-        "RESUME",
-        "PROCEED",
-        "DONE"
-    )
-
-    private val dangerousKeywords = listOf(
-        "GO TO THE CITY",
-        "GO TO CITY",
-        "SHOP",
-        "BUY",
-        "PURCHASE",
-        "15 GOLD",
-        "20 GOLD",
-        "WATCH AD",
-        "WATCH VIDEO",
-        "DOUBLE IT",
-        "GET GOLD",
-        "FREE GOLD"
-    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-
-        Log.i(TAG, "GolBot erişilebilirlik servisine bağlandı.")
-        Log.i(TAG, "Android SDK: ${Build.VERSION.SDK_INT}")
-    }
-
-    fun startBot() {
-        if (instance !== this) {
-            Log.e(TAG, "Servis bağlantısı geçerli değil.")
-            return
-        }
-
         isRunning = true
-        lastActionTime = 0L
-        sameScreenCount = 0
-        lastScreenText = ""
-
-        Log.i(TAG, "BOT BAŞLATILDI")
-        scheduleLoop(0L)
-    }
-
-    fun stopBot() {
-        isRunning = false
-
-        handler.removeCallbacks(loopRunnable)
-        loopScheduled = false
-
-        Log.i(TAG, "BOT DURDURULDU")
-    }
-
-    private fun scheduleLoop(delay: Long) {
-        if (!loopScheduled && isRunning) {
-            loopScheduled = true
-            handler.postDelayed(loopRunnable, delay)
-        }
+        handler.post(loopRunnable)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Ekran analizi screenshot ve OCR ile yapılır.
+        val pkg = event?.packageName?.toString()?.lowercase()
+        if (!pkg.isNullOrBlank()) {
+            currentPackage = pkg
+        }
     }
 
     override fun onInterrupt() {
-        stopBot()
-        Log.w(TAG, "Erişilebilirlik servisi kesildi.")
+        isRunning = false
+        isProcessing = false
+        handler.removeCallbacks(loopRunnable)
     }
 
     override fun onDestroy() {
-        stopBot()
-        instance = null
-
-        try {
-            recognizer.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "OCR kapatma hatası", e)
-        }
-
-        screenshotExecutor.shutdown()
         super.onDestroy()
+        isRunning = false
+        isProcessing = false
+        instance = null
+        handler.removeCallbacks(loopRunnable)
+        screenshotExecutor.shutdown()
+    }
+
+    private fun isTargetGameActive(): Boolean {
+        val activePkg = (rootInActiveWindow?.packageName?.toString() ?: currentPackage).lowercase()
+        if (activePkg.isBlank()) return false
+        return targetPackageContains.any { activePkg.contains(it) }
     }
 
     private fun captureAndAnalyze() {
-        if (Build.VERSION.SDK_INT < 30) {
-            Log.e(TAG, "Android 11 veya üzeri gerekli.")
-            stopBot()
-            return
-        }
-
-        if (isProcessing || !isRunning) return
-
         isProcessing = true
+        processingStartedAt = SystemClock.elapsedRealtime()
 
-        try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
-                object : TakeScreenshotCallback {
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            screenshotExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    val hardwareBitmap = Bitmap.wrapHardwareBuffer(
+                        result.hardwareBuffer,
+                        result.colorSpace
+                    )
+                    result.hardwareBuffer.close()
 
-                    override fun onSuccess(result: ScreenshotResult) {
-                        var hardwareBitmap: Bitmap? = null
-                        var bitmap: Bitmap? = null
+                    val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                    hardwareBitmap?.recycle()
 
-                        try {
-                            hardwareBitmap = Bitmap.wrapHardwareBuffer(
-                                result.hardwareBuffer,
-                                result.colorSpace
-                            )
-
-                            if (hardwareBitmap == null) {
-                                Log.e(TAG, "Ekran görüntüsü oluşturulamadı.")
-                                return
-                            }
-
-                            bitmap = hardwareBitmap.copy(
-                                Bitmap.Config.ARGB_8888,
-                                false
-                            )
-
-                            if (bitmap == null) {
-                                Log.e(TAG, "Bitmap kopyalanamadı.")
-                                return
-                            }
-
-                            Log.d(
-                                TAG,
-                                "Ekran görüntüsü: ${bitmap.width} x ${bitmap.height}"
-                            )
-
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Screenshot işleme hatası", e)
-                        } finally {
-                            try {
-                                hardwareBitmap?.recycle()
-                            } catch (_: Exception) {
-                            }
-
-                            try {
-                                result.hardwareBuffer.close()
-                            } catch (_: Exception) {
-                            }
-                        }
-
-                        if (bitmap == null) {
-                            isProcessing = false
-                            return
-                        }
-
-                        analyzeBitmap(bitmap)
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        Log.e(TAG, "Screenshot hatası: $errorCode")
+                    if (bitmap == null) {
                         isProcessing = false
+                        return
                     }
+
+                    analyzeBitmap(bitmap)
                 }
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Ekran görüntüsü alınamadı.", e)
-            isProcessing = false
-        }
+
+                override fun onFailure(errorCode: Int) {
+                    isProcessing = false
+                }
+            }
+        )
     }
 
     private fun analyzeBitmap(bitmap: Bitmap) {
-        try {
-            val image = InputImage.fromBitmap(bitmap, 0)
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        val image = InputImage.fromBitmap(bitmap, 0)
 
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    try {
-                        if (!isRunning) return@addOnSuccessListener
+        recognizer.process(image)
+            .addOnSuccessListener { visionText ->
+                try {
+                    if (!isTargetGameActive()) return@addOnSuccessListener
 
-                        val fullText =
-                            visionText.text.uppercase().trim()
+                    val fullText = visionText.text.uppercase()
+                    val isPitch = isLivePitchScreen(bitmap)
 
-                        Log.i(TAG, "OKUNAN EKRAN: $fullText")
-
-                        trackScreen(fullText)
-
-                        if (fullText.isBlank()) {
-                            Log.d(TAG, "Ekranda okunabilir yazı yok.")
-                            return@addOnSuccessListener
+                    // 0. 3D Saha kontrolu (Once calim mi diye bak)
+                    if (isPitch) {
+                        if (dribbleKeywords.any { fullText.contains(it) }) {
+                            doDribble(w, h)
+                            shotAttempts = 0
+                        } else {
+                            shotAttempts++
+                            smart3dAction(w, h, shotAttempts)
+                            if (shotAttempts >= 3) shotAttempts = 0
                         }
-
-                        if (isDangerousScreen(fullText)) {
-                            Log.w(
-                                TAG,
-                                "Altın, reklam veya şehir ekranı algılandı. Dokunulmayacak."
-                            )
-                            return@addOnSuccessListener
-                        }
-
-                        val pitch = isLivePitchScreen(bitmap)
-
-                        if (pitch) {
-                            Log.i(
-                                TAG,
-                                "MAÇ SAHASI ALGILANDI. Şut ve rakip analizi bekleniyor."
-                            )
-
-                            // Bu sürümde rastgele şut veya çalım yapılmaz.
-                            // Kale, top ve rakip algılama sonraki aşamada eklenecek.
-
-                            return@addOnSuccessListener
-                        }
-
-                        if (isRecentAction()) {
-                            Log.d(TAG, "Yeni işlem için bekleniyor.")
-                            return@addOnSuccessListener
-                        }
-
-                        handleMenuScreen(visionText)
-
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Ekran analizi hatası", e)
-                    } finally {
-                        if (!bitmap.isRecycled) {
-                            bitmap.recycle()
-                        }
-
-                        isProcessing = false
-                    }
-                }
-                .addOnFailureListener { e ->
-                    Log.e(TAG, "OCR hatası", e)
-
-                    if (!bitmap.isRecycled) {
-                        bitmap.recycle()
+                        return@addOnSuccessListener
+                    } else {
+                        shotAttempts = 0
                     }
 
+                    // 1. Tutorial / "NEW SITUATION"
+                    if (fullText.contains("NEW SITUATION") ||
+                        fullText.contains("DON'T SHOW TUTORIALS") ||
+                        fullText.contains("THE KEEPER FUMBLES")
+                    ) {
+                        tap(w * 0.50f, h * 0.63f)
+                        return@addOnSuccessListener
+                    }
+
+                    // 2. Reklamli / Altinli / VAR ekranlari -> ucretsiz gec
+                    if (fullText.contains("ONE MORE CHANCE") ||
+                        fullText.contains("MISSED CHANCE") ||
+                        fullText.contains("REPLAY IT") ||
+                        fullText.contains("15 GOLD") ||
+                        fullText.contains("GO TO VAR") ||
+                        fullText.contains("POSSIBLE OFFSIDE")
+                    ) {
+                        tap(w * 0.50f, h * 0.935f)
+                        return@addOnSuccessListener
+                    }
+
+                    // 3. Ana Menu -> PLAY MATCH
+                    if (fullText.contains("PLAY MATCH") ||
+                        fullText.contains("NEXT MATCH") ||
+                        fullText.contains("KICK OFF") ||
+                        fullText.contains("MATCHDAY")
+                    ) {
+                        tap(w * 0.30f, h * 0.85f)
+                        return@addOnSuccessListener
+                    }
+
+                    // 4. Gun sonu -> END THE DAY / END DAY
+                    if (fullText.contains("END THE DAY") ||
+                        fullText.contains("END DAY") ||
+                        fullText.contains("NEXT DAY")
+                    ) {
+                        var clicked = false
+                        for (block in visionText.textBlocks) {
+                            val t = block.text.uppercase()
+                            val rect = block.boundingBox
+                            if ((t.contains("END") || t.contains("DAY")) && rect != null) {
+                                tap(rect.exactCenterX(), rect.exactCenterY())
+                                clicked = true
+                                break
+                            }
+                        }
+                        if (!clicked) {
+                            tap(w * 0.50f, h * 0.86f)
+                        }
+                        return@addOnSuccessListener
+                    }
+
+                    // 5. Guvenli Buton Tiklama (STARTING XI ve ALTIN/VAR engelli)
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val t = line.text.uppercase()
+                            val rect = line.boundingBox ?: continue
+                            if (ignoreKeywords.any { t.contains(it) }) continue
+                            if (badKeywords.any { t.contains(it) }) continue
+                            if (buttonKeywords.any { t.contains(it) }) {
+                                tap(rect.exactCenterX(), rect.exactCenterY())
+                                return@addOnSuccessListener
+                            }
+                        }
+                    }
+
+                    // 6. Karar Ekranlari
+                    if (choiceKeywords.any { fullText.contains(it) }) {
+                        val targetY = when {
+                            fullText.contains("PENALTY") || fullText.contains("STEP UP") ->
+                                if (fullText.contains("GIVE IT TO")) 0.96f else 0.88f
+                            fullText.contains("FINISH IT YOURSELF") ||
+                                fullText.contains("GIVE IT TO JON") ||
+                                fullText.contains("COUNTER-ATTACK") ||
+                                fullText.contains("EASY PASS") ||
+                                fullText.contains("REMOVE HIS HAND") -> 0.92f
+                            else -> 0.84f
+                        }
+                        tap(w * 0.50f, h * targetY)
+                    }
+                } finally {
+                    bitmap.recycle()
                     isProcessing = false
                 }
-
-        } catch (e: Exception) {
-            Log.e(TAG, "OCR başlatılamadı.", e)
-
-            if (!bitmap.isRecycled) {
-                bitmap.recycle()
             }
-
-            isProcessing = false
-        }
-    }
-
-    private fun trackScreen(text: String) {
-        if (text == lastScreenText) {
-            sameScreenCount++
-        } else {
-            lastScreenText = text
-            sameScreenCount = 1
-        }
-
-        Log.d(TAG, "Aynı ekranda kalma sayısı: $sameScreenCount")
-    }
-
-    private fun isDangerousScreen(text: String): Boolean {
-        return dangerousKeywords.any { text.contains(it) }
-    }
-
-    private fun isRecentAction(): Boolean {
-        return System.currentTimeMillis() - lastActionTime < 1800L
+            .addOnFailureListener {
+                bitmap.recycle()
+                isProcessing = false
+            }
     }
 
     private fun isLivePitchScreen(bitmap: Bitmap): Boolean {
         val w = bitmap.width
         val h = bitmap.height
-
-        val xStart = (w * 0.15f).toInt()
-        val xEnd = (w * 0.85f).toInt()
-        val yStart = (h * 0.45f).toInt()
-        val yEnd = (h * 0.78f).toInt()
+        val xStart = (w * 0.15).toInt()
+        val xEnd = (w * 0.85).toInt()
+        val yStart = (h * 0.45).toInt()
+        val yEnd = (h * 0.72).toInt()
 
         var greenCount = 0
         var totalCount = 0
-
-        val hsv = FloatArray(3)
         val step = 12
+        val hsv = FloatArray(3)
 
         var y = yStart
-
         while (y < yEnd) {
             var x = xStart
-
             while (x < xEnd) {
                 Color.colorToHSV(bitmap.getPixel(x, y), hsv)
-
-                if (
-                    hsv[0] in 75f..165f &&
-                    hsv[1] > 0.28f &&
-                    hsv[2] > 0.20f
-                ) {
+                val hue = hsv[0]
+                val sat = hsv[1]
+                val valB = hsv[2]
+                if (hue in 75f..165f && sat > 0.28f && valB > 0.20f) {
                     greenCount++
                 }
-
                 totalCount++
                 x += step
             }
-
             y += step
         }
-
-        val ratio = if (totalCount > 0) {
-            greenCount.toFloat() / totalCount
-        } else {
-            0f
-        }
-
-        Log.d(TAG, "Saha yeşil alan oranı: $ratio")
-
-        return ratio > 0.50f
+        return totalCount > 0 && (greenCount.toFloat() / totalCount.toFloat()) > 0.50f
     }
 
-    private fun handleMenuScreen(
-        visionText: com.google.mlkit.vision.text.Text
-    ) {
-        for (block in visionText.textBlocks) {
-            for (line in block.lines) {
-                val text = line.text.uppercase().trim()
-
-                if (text.isBlank()) continue
-
-                if (dangerousKeywords.any { text.contains(it) }) {
-                    Log.w(TAG, "Riskli buton atlandı: $text")
-                    continue
-                }
-
-                val matched = safeButtons.firstOrNull {
-                    text.contains(it)
-                }
-
-                if (matched != null) {
-                    val rect = line.boundingBox
-
-                    if (rect == null) {
-                        Log.w(TAG, "Buton konumu bulunamadı: $text")
-                        continue
-                    }
-
-                    Log.i(TAG, "GÜVENLİ BUTON BULUNDU: $text")
-
-                    tap(
-                        rect.exactCenterX(),
-                        rect.exactCenterY()
-                    )
-
-                    return
-                }
-            }
+    private fun smart3dAction(w: Float, h: Float, attempt: Int) {
+        val goalX = w * 0.36f
+        val goalY = h * 0.39f
+        when (attempt) {
+            1 -> swipe(w * 0.50f, h * 0.72f, goalX, goalY, 180L)
+            2 -> tap(goalX, goalY)
+            else -> doDribble(w, h)
         }
+    }
 
-        Log.d(TAG, "Bu ekranda güvenli bir işlem bulunamadı.")
+    private fun doDribble(w: Float, h: Float) {
+        val startX = w * 0.50f
+        val startY = h * 0.72f
+        val goRight = (System.currentTimeMillis() % 2L == 0L)
+        val endX = w * (if (goRight) 0.85f else 0.15f)
+        val endY = h * 0.62f
+        swipe(startX, startY, endX, endY, 550L)
     }
 
     private fun tap(x: Float, y: Float) {
-        if (!isRunning) return
-        if (isRecentAction()) return
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
 
-        lastActionTime = System.currentTimeMillis()
-
-        Log.i(TAG, "DOKUNMA: x=$x y=$y")
-
+    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
         val path = Path().apply {
-            moveTo(x, y)
+            moveTo(x1, y1)
+            lineTo(x2, y2)
         }
-
-        val gesture = GestureDescription.Builder()
-            .addStroke(
-                GestureDescription.StrokeDescription(path, 0, 100)
-            )
-            .build()
-
-        val accepted = dispatchGesture(
-            gesture,
-            object : GestureResultCallback() {
-
-                override fun onCompleted(
-                    gestureDescription: GestureDescription?
-                ) {
-                    Log.i(TAG, "DOKUNMA TAMAMLANDI")
-                }
-
-                override fun onCancelled(
-                    gestureDescription: GestureDescription?
-                ) {
-                    Log.e(TAG, "DOKUNMA İPTAL EDİLDİ")
-                }
-            },
-            handler
-        )
-
-        Log.i(TAG, "Dokunma kabul edildi: $accepted")
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 }
