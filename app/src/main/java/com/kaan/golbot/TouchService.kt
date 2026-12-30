@@ -107,6 +107,9 @@ class TouchService : AccessibilityService() {
     private var leftDribbleLosses = 0
     private var rightDribbleLosses = 0
     private var nextPreferredDirection = 1
+    private var lastDribblePrompt = ""
+
+    // SONUÇ EKRANI KİLİDİ
 
     private var lastHandledResult = ""
     private var lastHandledResultTime = 0L
@@ -161,6 +164,7 @@ class TouchService : AccessibilityService() {
         leftDribbleLosses = 0
         rightDribbleLosses = 0
         nextPreferredDirection = 1
+        lastDribblePrompt = ""
 
         lastHandledResult = ""
         lastHandledResultTime = 0L
@@ -262,12 +266,18 @@ class TouchService : AccessibilityService() {
 
                 val text = normalize(result.text)
 
-                // Menü kontrolü her zaman önce yapılır.
+                // Menü ve öğretici kontrolü önce yapılır.
                 if (analyzeMenu(result, bitmap)) {
                     return@addOnSuccessListener
                 }
 
                 val decision = analyzeGameDecision(text)
+
+                // Sonuç ekranından çıkıldıysa sonuç kilidini kaldır.
+                if (decision?.type != PositionType.RESULT) {
+                    lastHandledResult = ""
+                    lastHandledResultTime = 0L
+                }
 
                 if (decision != null) {
                     when (decision.type) {
@@ -279,7 +289,6 @@ class TouchService : AccessibilityService() {
                         }
 
                         PositionType.DRIBBLE -> {
-                            // Yeni çalım talimatı yeni pozisyon demektir.
                             menuTapCount = 0
                             processDribble(bitmap, text)
                             showDecision(decision, visual)
@@ -377,19 +386,23 @@ class TouchService : AccessibilityService() {
     private fun processResult(text: String) {
         val now = System.currentTimeMillis()
 
-        // Aynı sonuç ekranını her karede tekrar sayma.
-        val isNewResult = text != lastHandledResult ||
-            now - lastHandledResultTime > 8000L
+        val resultKey = when {
+            text.contains("YOU LOST THE BALL") -> "YOU LOST THE BALL"
+            text.contains("YOU MISSED IT") -> "YOU MISSED IT"
+            text.contains("YOU KICKED THIN AIR") -> "YOU KICKED THIN AIR"
+            else -> "UNKNOWN_RESULT"
+        }
 
-        if (isNewResult) {
-            when {
-                text.contains("YOU LOST THE BALL") -> {
+        // Aynı sonuç ekranını her karede tekrar sayma.
+        if (resultKey != lastHandledResult) {
+            when (resultKey) {
+                "YOU LOST THE BALL" -> {
                     if (lastDribbleDirection < 0) {
                         leftDribbleLosses++
-                        status = "Top kaybı: Sol çalım yönü başarısız olarak kaydedildi"
+                        status = "Top kaybı: Sol çalım yönü başarısız kaydedildi"
                     } else if (lastDribbleDirection > 0) {
                         rightDribbleLosses++
-                        status = "Top kaybı: Sağ çalım yönü başarısız olarak kaydedildi"
+                        status = "Top kaybı: Sağ çalım yönü başarısız kaydedildi"
                     } else {
                         status = "Top kaybı: Yön bilgisi bulunamadı"
                     }
@@ -400,11 +413,11 @@ class TouchService : AccessibilityService() {
                     )
                 }
 
-                text.contains("YOU MISSED IT") -> {
+                "YOU MISSED IT" -> {
                     status = "Şut kaçtı: Sonraki pozisyon bekleniyor"
                 }
 
-                text.contains("YOU KICKED THIN AIR") -> {
+                "YOU KICKED THIN AIR" -> {
                     status = "Topa temas edilemedi: Sonraki pozisyon bekleniyor"
                 }
 
@@ -413,21 +426,21 @@ class TouchService : AccessibilityService() {
                 }
             }
 
-            lastHandledResult = text
+            lastHandledResult = resultKey
             lastHandledResultTime = now
+
+            Log.d("GolBot", "Yeni sonuç kaydedildi: $resultKey")
         }
 
-        // KRİTİK: Başarısız pozisyon hareket kilidini kaldırır.
-        // Böylece sonraki pozisyonda yeniden hareket yapılabilir.
         resetActionTracking()
-
         lastDribbleDirection = 0
+        lastDribblePrompt = ""
         lastDecision = ""
 
         Log.d("GolBot", "Pozisyon kapatıldı, yeni pozisyon bekleniyor")
     }
 
-    // MENÜ OTOMASYONU
+    // MENÜ VE ÖĞRETİCİ OTOMASYONU
 
     private fun analyzeMenu(
         result: Text,
@@ -435,6 +448,13 @@ class TouchService : AccessibilityService() {
     ): Boolean {
         val candidates =
             mutableListOf<Pair<String, android.graphics.Rect>>()
+
+        val allText = normalize(result.text)
+
+        val tutorialVisible =
+            allText.contains("DONT SHOW THIS TUTORIAL AGAIN") ||
+            allText.contains("SHOW THIS TUTORIAL AGAIN") ||
+            allText.contains("TUTORIAL")
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
@@ -451,7 +471,14 @@ class TouchService : AccessibilityService() {
             }
         }
 
-        if (candidates.isEmpty()) return false
+        if (candidates.isEmpty()) {
+            if (tutorialVisible) {
+                status = "Öğretici penceresi algılandı: Güvenli ilerleme düğmesi bekleniyor"
+                return true
+            }
+
+            return false
+        }
 
         val now = System.currentTimeMillis()
 
@@ -511,6 +538,11 @@ class TouchService : AccessibilityService() {
             return true
         }
 
+        if (tutorialVisible) {
+            status = "Öğretici algılandı: Güvenli yeşil düğme bulunamadı"
+            return true
+        }
+
         return false
     }
 
@@ -559,6 +591,7 @@ class TouchService : AccessibilityService() {
     }
 
     private fun allowedButton(text: String): String? {
+        // GO TO THE CITY ve benzeri şehir seçenekleri özellikle yoktur.
         val allowed = listOf(
             "CONTINUE",
             "CONTINUE MATCH",
@@ -613,7 +646,9 @@ class TouchService : AccessibilityService() {
                     "Baraj ve kaleci analizi gerekli"
                 )
 
-            text.contains("HOLD AND DRAG LEFT OR RIGHT") ||
+            text.contains("IT S YOUR TURN") ||
+                text.contains("WITH A DRIBBLE") ||
+                text.contains("HOLD AND DRAG LEFT OR RIGHT") ||
                 text.contains("BEAT YOUR MAN") ||
                 text.contains("BEAT THE DEFENDER") ||
                 text.contains("DRIBBLE THE BALL") ||
@@ -621,7 +656,7 @@ class TouchService : AccessibilityService() {
                 GameDecision(
                     PositionType.DRIBBLE,
                     "Çalım",
-                    "Sağ ve sol hareket alanı karşılaştırılıyor"
+                    "Çalım talimatı ve yön analizi"
                 )
 
             text.contains("TAKE THE PASS AND SHOOT") ||
@@ -771,7 +806,35 @@ class TouchService : AccessibilityService() {
     // ÇALIM KARAR MOTORU
 
     private fun processDribble(bitmap: Bitmap, text: String) {
-        if (!isRunning || actionTriggered) return
+        if (!isRunning) return
+
+        val prompt = when {
+            text.contains("IT S YOUR TURN") -> "IT S YOUR TURN"
+            text.contains("WITH A DRIBBLE") -> "WITH A DRIBBLE"
+            text.contains("HOLD AND DRAG LEFT OR RIGHT") ->
+                "HOLD AND DRAG LEFT OR RIGHT"
+            text.contains("DRIBBLE THE BALL") -> "DRIBBLE THE BALL"
+            text.contains("BEAT YOUR MAN") -> "BEAT YOUR MAN"
+            text.contains("BEAT THE DEFENDER") -> "BEAT THE DEFENDER"
+            else -> "DRIBBLE"
+        }
+
+        // IT'S YOUR TURN tek başına hareket komutu değildir.
+        if (prompt == "IT S YOUR TURN") {
+            status = "Çalım sırası geldi: Hareket talimatı bekleniyor"
+            return
+        }
+
+        // Yeni ve farklı çalım talimatı geldiğinde yeni hareket hakkı aç.
+        if (prompt != lastDribblePrompt) {
+            lastDribblePrompt = prompt
+            actionTriggered = false
+        }
+
+        if (actionTriggered) {
+            status = "Çalım: Bu talimat için hareket zaten gönderildi"
+            return
+        }
 
         val now = System.currentTimeMillis()
 
@@ -831,8 +894,6 @@ class TouchService : AccessibilityService() {
         if (accepted) {
             lastDribbleTime = now
             lastDribbleDirection = direction
-
-            // Sonraki eşitlik durumunda diğer tarafı tercih et.
             nextPreferredDirection = -direction
 
             Log.d(
@@ -897,8 +958,6 @@ class TouchService : AccessibilityService() {
         val leftRatio = leftGreen.toDouble() / leftChecked
         val rightRatio = rightGreen.toDouble() / rightChecked
 
-        // Başarısız olan yönün puanını düşür.
-        // Bu ceza sonraki çalımlarda yön değiştirmeyi teşvik eder.
         val leftScore = leftRatio - leftDribbleLosses * 0.08
         val rightScore = rightRatio - rightDribbleLosses * 0.08
 
@@ -911,8 +970,6 @@ class TouchService : AccessibilityService() {
         val difference = leftScore - rightScore
 
         if (abs(difference) < 0.025) {
-            // Görüntü iki tarafı ayıramıyorsa son kaybedilen yönün
-            // tersini tercih et. İlk denemede sırayla başla.
             return if (lastDribbleDirection != 0) {
                 -lastDribbleDirection
             } else {
