@@ -88,7 +88,7 @@ class TouchService : AccessibilityService() {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 screenshotExecutor,
-                object : TakeScreenshotCallback() {
+                object : TakeScreenshotCallback {
 
                     override fun onSuccess(
                         screenshot: ScreenshotResult
