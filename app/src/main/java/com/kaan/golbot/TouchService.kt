@@ -20,13 +20,30 @@ class TouchService : AccessibilityService() {
     companion object {
         var instance: TouchService? = null
         var isRunning: Boolean = false
+
+        fun startBot() {
+            isRunning = true
+            instance?.let { svc ->
+                svc.isProcessing = false
+                svc.handler.removeCallbacks(svc.loopRunnable)
+                svc.handler.post(svc.loopRunnable)
+            }
+        }
+
+        fun stopBot() {
+            isRunning = false
+            instance?.let { svc ->
+                svc.isProcessing = false
+                svc.handler.removeCallbacks(svc.loopRunnable)
+            }
+        }
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    internal val handler = Handler(Looper.getMainLooper())
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private var isProcessing = false
+    internal var isProcessing = false
     private var processingStartedAt = 0L
     private var currentPackage = ""
     private var shotAttempts = 0
@@ -69,7 +86,7 @@ class TouchService : AccessibilityService() {
         "WING DRIBBLE", "HOLD & DRAG", "BEAT"
     )
 
-    private val loopRunnable = object : Runnable {
+    internal val loopRunnable = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             if (isProcessing && now - processingStartedAt > 8000L) {
@@ -86,6 +103,7 @@ class TouchService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         isRunning = true
+        handler.removeCallbacks(loopRunnable)
         handler.post(loopRunnable)
     }
 
