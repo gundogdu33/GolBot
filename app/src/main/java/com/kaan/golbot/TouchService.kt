@@ -83,8 +83,8 @@ class TouchService : AccessibilityService() {
 
     private var lastMenuTapTime = 0L
     private var menuTapCount = 0
-    private val menuTapCooldown = 1200L
-    private val maximumMenuTaps = 40
+    private val menuTapCooldown = 1000L
+    private val maximumMenuTaps = 60
 
     private var stableShotFrames = 0
     private var previousTargetX: Float? = null
@@ -92,12 +92,12 @@ class TouchService : AccessibilityService() {
     private var actionTriggered = false
     private var instructionMisses = 0
     private var lastAutoActionTime = 0L
-    private val requiredStableFrames = 2
-    private val targetStabilityLimit = 28f
-    private val autoActionCooldown = 2400L
+    private val requiredStableFrames = 1
+    private val targetStabilityLimit = 45f
+    private val autoActionCooldown = 1700L
 
     private var lastDribbleTime = 0L
-    private val dribbleCooldown = 3000L
+    private val dribbleCooldown = 2200L
     private var lastDribbleDirection = 0
     private var leftDribbleLosses = 0
     private var rightDribbleLosses = 0
@@ -254,15 +254,16 @@ class TouchService : AccessibilityService() {
                         PositionType.CHIP_SHOT -> { menuTapCount = 0; processChipShot(visual); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.BICYCLE_KICK -> { menuTapCount = 0; processBicycleKick(visual); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.FREE_KICK -> { menuTapCount = 0; processAutoShot(visual, text, true, text.contains("WIND")); showDecision(decision, visual); return@addOnSuccessListener }
-                        PositionType.NORMAL_SHOT, PositionType.FIRST_TIME_SHOT, PositionType.PENALTY -> {
+                        PositionType.PENALTY -> { menuTapCount = 0; processPenaltyShot(visual, bitmap); showDecision(decision, visual); return@addOnSuccessListener }
+                        PositionType.NORMAL_SHOT, PositionType.FIRST_TIME_SHOT -> {
                             menuTapCount = 0
-                            if (isExplicitShotInstruction(text) || decision.type == PositionType.PENALTY) processAutoShot(visual, text, false, text.contains("WIND"))
+                            if (isExplicitShotInstruction(text)) processAutoShot(visual, text, false, text.contains("WIND"))
                             else registerInstructionMiss()
                             showDecision(decision, visual); return@addOnSuccessListener
                         }
                         PositionType.PASS -> {
                             menuTapCount = 0
-                            if (text.contains("SWIPE AT GOAL TO SHOOT")) processAutoShot(visual, text, false, false)
+                            processPassOrRing(bitmap, visual, text)
                             showDecision(decision, visual); return@addOnSuccessListener
                         }
                         PositionType.TIMING -> { menuTapCount = 0; processBicycleKick(visual); showDecision(decision, visual); return@addOnSuccessListener }
@@ -318,8 +319,10 @@ class TouchService : AccessibilityService() {
         val sorted = candidates.sortedByDescending { (btn, _) ->
             when (btn) {
                 "ACCEPT THE GOAL" -> 110; "PLAY ON" -> 105
-                "STEP UP TO THE BALL", "GO FOR THE HEADER", "HIT THE BACK OF THE NET" -> 100
-                "RUN WITH IT", "FINISH IT", "START" -> 95
+                "START" -> 102
+                "STEP UP TO THE BALL", "GO FOR THE HEADER", "HIT THE BACK OF THE NET", "CONTROL IT" -> 100
+                "STEP UP", "TAKE ON THE DEFENDER", "KEEP IT SIMPLE SEE IT OUT" -> 96
+                "RUN WITH IT", "FINISH IT" -> 95
                 "ASK JON FOR THE BALL", "SHOOT AGAIN" -> 90; "I M OUT" -> 88
                 "END THE DAY", "NEXT DAY" -> 85; "NEXT MATCH", "PLAY MATCH", "START MATCH" -> 80
                 "CONTINUE" -> 75; else -> 50
@@ -328,11 +331,12 @@ class TouchService : AccessibilityService() {
         val nonGreenAllowed = setOf(
             "ACCEPT THE GOAL", "PLAY ON", "END THE DAY", "NEXT DAY", "ASK JON FOR THE BALL",
             "SHOOT AGAIN", "HOLD HIS FOOT STRETCH IT", "GET THE REFEREE TO STOP PLAY",
-            "MATCH DAY TOMORROW I LL STAY IN", "WELL COOK TOGETHER AT HOME", "COME TO THE MATCH WE LL MEET AFTER"
+            "MATCH DAY TOMORROW I LL STAY IN", "WELL COOK TOGETHER AT HOME", "COME TO THE MATCH WE LL MEET AFTER",
+            "STEP UP", "TAKE ON THE DEFENDER", "KEEP IT SIMPLE SEE IT OUT"
         )
         for ((buttonText, bounds) in sorted) {
             if (!nonGreenAllowed.contains(buttonText) && !isGreenButton(bitmap, bounds)) continue
-            if (buttonText == lastTapText && now - lastTapTime < 2200L) return true
+            if (buttonText == lastTapText && now - lastTapTime < 1900L) return true
             val point = mapScreenshotPointToScreen((bounds.left + bounds.right) / 2f, (bounds.top + bounds.bottom) / 2f, bitmap.width, bitmap.height) ?: continue
             if (tap(point.x, point.y)) {
                 lastMenuTapTime = now; lastTapTime = now; lastTapText = buttonText; menuTapCount++
@@ -347,7 +351,7 @@ class TouchService : AccessibilityService() {
     private fun allowedButton(button: String, allText: String): String? {
         if (isBlockedButtonText(button)) return null
         val matchResult = isMatchResultScreen(allText)
-        val tutorial = allText.contains("TUTORIAL") || allText.contains("NEW SITUATION")
+        val tutorial = allText.contains("TUTORIAL") || allText.contains("NEW SITUATION") || allText.contains("HOW TO PLAY")
         val dayEnd = isDayEndScreen(allText)
         return when {
             button.contains("ACCEPT THE GOAL") || button.contains("ACCEPT GOAL") -> "ACCEPT THE GOAL"
@@ -355,6 +359,10 @@ class TouchService : AccessibilityService() {
             button.contains("STEP UP TO THE BALL") -> "STEP UP TO THE BALL"
             button.contains("GO FOR THE HEADER") -> "GO FOR THE HEADER"
             button.contains("HIT THE BACK OF THE NET") -> "HIT THE BACK OF THE NET"
+            button == "CONTROL IT" && allText.contains("KEY MOMENT") -> "CONTROL IT"
+            button == "STEP UP" && allText.contains("KEY MOMENT") -> "STEP UP"
+            button.contains("TAKE ON THE DEFENDER") -> "TAKE ON THE DEFENDER"
+            button.contains("KEEP IT SIMPLE") -> "KEEP IT SIMPLE SEE IT OUT"
             button.contains("RUN WITH IT") && allText.contains("KEY MOMENT") -> "RUN WITH IT"
             button == "FINISH IT" && allText.contains("KEY MOMENT") -> "FINISH IT"
             button == "START" && tutorial -> "START"
@@ -403,7 +411,7 @@ class TouchService : AccessibilityService() {
         listOf("PENALTY", "SHOOTOUT").any { text.contains(it) } -> GameDecision(PositionType.PENALTY, "Penaltı", "Penaltı")
         listOf("FREE KICK", "OVER THE WALL", "BEND IT", "STEP UP TO THE BALL").any { text.contains(it) } -> GameDecision(PositionType.FREE_KICK, "Frikik", "Frikik")
         listOf("CENTRAL DRIBBLE", "WITH A DRIBBLE", "HOLD AND DRAG LEFT OR RIGHT", "BEAT YOUR MAN", "BEAT THE DEFENDER", "DRIBBLE THE BALL", "DRIBBLE", "IT S YOUR TURN").any { text.contains(it) } -> GameDecision(PositionType.DRIBBLE, "Çalım", "Çalım")
-        listOf("SWIPE AT GOAL TO SHOOT", "TAKE THE PASS AND SHOOT", "PASS TO YOUR TEAMMATE").any { text.contains(it) } -> GameDecision(PositionType.PASS, "Pas/Şut", "Pas/Şut")
+        listOf("TAP THE RING YOUR TEAMMATE", "SWIPE TO GOAL SHOOT", "TAP TEAMMATE PASS", "SWIPE AT GOAL TO SHOOT", "TAKE THE PASS AND SHOOT", "PASS TO YOUR TEAMMATE").any { text.contains(it) } -> GameDecision(PositionType.PASS, "Pas/Şut", "Pas/Şut")
         listOf("CONTROL IT", "CONTROL THE BALL").any { text.contains(it) } -> GameDecision(PositionType.CONTROL, "Kontrol", "Kontrol")
         listOf("TIMING", "TIME IT", "TAP NOW").any { text.contains(it) } -> GameDecision(PositionType.TIMING, "Zamanlama", "Zamanlama")
         text.contains("RUN WITH IT") -> GameDecision(PositionType.RUN, "İlerle", "İlerle")
@@ -421,6 +429,53 @@ class TouchService : AccessibilityService() {
         aerialStrong = listOf("TAKES EVERYTHING IN THE AIR", "GOOD IN THE AIR", "STRONG IN THE AIR", "DOMINATES IN THE AIR").any { text.contains(it) },
         aerialWeak = listOf("WEAK IN THE AIR", "STRUGGLES WITH CROSSES", "POOR IN THE AIR").any { text.contains(it) }
     )
+
+    private fun processPenaltyShot(visual: VisualAnalysis?, bitmap: Bitmap) {
+        if (!isRunning || actionTriggered) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoActionTime < autoActionCooldown) return
+        val goal = visual?.likelyGoalRegion
+        val tx = if (goal != null) {
+            val keeper = visual.likelyKeeperRegion
+            val gc = goal.x + goal.width / 2.0
+            if (keeper != null) (goal.x + goal.width * (if (keeper.x + keeper.width / 2.0 < gc) 0.80 else 0.20)).toFloat()
+            else (goal.x + goal.width * 0.78).toFloat()
+        } else bitmap.width * 0.72f
+        val ty = if (goal != null) (goal.y + goal.height * 0.35f) else bitmap.height * 0.42f
+        val p = mapScreenshotPointToScreen(tx, ty, bitmap.width, bitmap.height) ?: return
+        actionTriggered = true; lastAutoActionTime = now
+        if (!tap(p.x, p.y)) actionTriggered = false
+    }
+
+    private fun processPassOrRing(bitmap: Bitmap, visual: VisualAnalysis?, text: String) {
+        if (!isRunning || actionTriggered) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoActionTime < autoActionCooldown) return
+        if (text.contains("SWIPE TO GOAL SHOOT") || text.contains("SWIPE AT GOAL TO SHOOT")) {
+            processAutoShot(visual, text, false, false)
+            return
+        }
+        val ringPoint = findGreenRingPoint(bitmap)
+        val target = ringPoint ?: Pair(bitmap.width * 0.56f, bitmap.height * 0.44f)
+        val p = mapScreenshotPointToScreen(target.first, target.second, bitmap.width, bitmap.height) ?: return
+        actionTriggered = true; lastAutoActionTime = now
+        if (!tap(p.x, p.y)) actionTriggered = false
+    }
+
+    private fun findGreenRingPoint(bitmap: Bitmap): Pair<Float, Float>? {
+        val w = bitmap.width; val h = bitmap.height
+        if (w < 100 || h < 100) return null
+        var sumX = 0.0; var sumY = 0.0; var count = 0
+        for (y in (h * 0.32f).toInt() until (h * 0.78f).toInt() step 10) {
+            for (x in (w * 0.12f).toInt() until (w * 0.92f).toInt() step 10) {
+                val p = bitmap.getPixel(x, y)
+                if (Color.green(p) > 130 && Color.green(p) > Color.red(p) * 1.45 && Color.green(p) > Color.blue(p) * 1.35) {
+                    sumX += x; sumY += y; count++
+                }
+            }
+        }
+        return if (count >= 8) Pair((sumX / count).toFloat(), (sumY / count).toFloat()) else null
+    }
 
     private fun processChipShot(visual: VisualAnalysis?) {
         if (!isRunning || actionTriggered || visual == null) return
