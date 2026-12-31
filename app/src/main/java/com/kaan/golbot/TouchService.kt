@@ -83,7 +83,7 @@ class TouchService : AccessibilityService() {
 
     private var lastMenuTapTime = 0L
     private var menuTapCount = 0
-    private val menuTapCooldown = 1400L
+    private val menuTapCooldown = 1200L
     private val maximumMenuTaps = 40
 
     private var stableShotFrames = 0
@@ -318,7 +318,8 @@ class TouchService : AccessibilityService() {
         val sorted = candidates.sortedByDescending { (btn, _) ->
             when (btn) {
                 "ACCEPT THE GOAL" -> 110; "PLAY ON" -> 105
-                "HIT THE BACK OF THE NET", "RUN WITH IT", "FINISH IT", "START" -> 95
+                "STEP UP TO THE BALL", "GO FOR THE HEADER", "HIT THE BACK OF THE NET" -> 100
+                "RUN WITH IT", "FINISH IT", "START" -> 95
                 "ASK JON FOR THE BALL", "SHOOT AGAIN" -> 90; "I M OUT" -> 88
                 "END THE DAY", "NEXT DAY" -> 85; "NEXT MATCH", "PLAY MATCH", "START MATCH" -> 80
                 "CONTINUE" -> 75; else -> 50
@@ -331,7 +332,7 @@ class TouchService : AccessibilityService() {
         )
         for ((buttonText, bounds) in sorted) {
             if (!nonGreenAllowed.contains(buttonText) && !isGreenButton(bitmap, bounds)) continue
-            if (buttonText == lastTapText && now - lastTapTime < 2800L) return true
+            if (buttonText == lastTapText && now - lastTapTime < 2200L) return true
             val point = mapScreenshotPointToScreen((bounds.left + bounds.right) / 2f, (bounds.top + bounds.bottom) / 2f, bitmap.width, bitmap.height) ?: continue
             if (tap(point.x, point.y)) {
                 lastMenuTapTime = now; lastTapTime = now; lastTapText = buttonText; menuTapCount++
@@ -351,6 +352,8 @@ class TouchService : AccessibilityService() {
         return when {
             button.contains("ACCEPT THE GOAL") || button.contains("ACCEPT GOAL") -> "ACCEPT THE GOAL"
             button == "PLAY ON" || (allText.contains("ONE MORE CHANCE") && button.contains("PLAY ON")) -> "PLAY ON"
+            button.contains("STEP UP TO THE BALL") -> "STEP UP TO THE BALL"
+            button.contains("GO FOR THE HEADER") -> "GO FOR THE HEADER"
             button.contains("HIT THE BACK OF THE NET") -> "HIT THE BACK OF THE NET"
             button.contains("RUN WITH IT") && allText.contains("KEY MOMENT") -> "RUN WITH IT"
             button == "FINISH IT" && allText.contains("KEY MOMENT") -> "FINISH IT"
@@ -396,16 +399,16 @@ class TouchService : AccessibilityService() {
     private fun analyzeGameDecision(text: String): GameDecision? = when {
         listOf("YOU MISSED IT", "YOU KICKED THIN AIR", "YOU LOST THE BALL").any { text.contains(it) } -> GameDecision(PositionType.RESULT, "Pozisyon sonucu", "Sonuç")
         listOf("CHIP", "LOB", "KEEPER IS OUT").any { text.contains(it) } -> GameDecision(PositionType.CHIP_SHOT, "Aşırtma", "Aşırtma")
-        listOf("BICYCLE KICK", "OVERHEAD KICK", "VOLLEY").any { text.contains(it) } -> GameDecision(PositionType.BICYCLE_KICK, "Rövaşata", "Rövaşata")
+        listOf("BICYCLE KICK", "OVERHEAD KICK", "VOLLEY", "CROSS INCOMING", "GO FOR THE HEADER").any { text.contains(it) } -> GameDecision(PositionType.BICYCLE_KICK, "Rövaşata / Kafa", "Rövaşata")
         listOf("PENALTY", "SHOOTOUT").any { text.contains(it) } -> GameDecision(PositionType.PENALTY, "Penaltı", "Penaltı")
-        listOf("FREE KICK", "OVER THE WALL", "BEND IT").any { text.contains(it) } -> GameDecision(PositionType.FREE_KICK, "Frikik", "Frikik")
+        listOf("FREE KICK", "OVER THE WALL", "BEND IT", "STEP UP TO THE BALL").any { text.contains(it) } -> GameDecision(PositionType.FREE_KICK, "Frikik", "Frikik")
         listOf("CENTRAL DRIBBLE", "WITH A DRIBBLE", "HOLD AND DRAG LEFT OR RIGHT", "BEAT YOUR MAN", "BEAT THE DEFENDER", "DRIBBLE THE BALL", "DRIBBLE", "IT S YOUR TURN").any { text.contains(it) } -> GameDecision(PositionType.DRIBBLE, "Çalım", "Çalım")
         listOf("SWIPE AT GOAL TO SHOOT", "TAKE THE PASS AND SHOOT", "PASS TO YOUR TEAMMATE").any { text.contains(it) } -> GameDecision(PositionType.PASS, "Pas/Şut", "Pas/Şut")
         listOf("CONTROL IT", "CONTROL THE BALL").any { text.contains(it) } -> GameDecision(PositionType.CONTROL, "Kontrol", "Kontrol")
         listOf("TIMING", "TIME IT", "TAP NOW").any { text.contains(it) } -> GameDecision(PositionType.TIMING, "Zamanlama", "Zamanlama")
         text.contains("RUN WITH IT") -> GameDecision(PositionType.RUN, "İlerle", "İlerle")
         text.contains("HIT IT FIRST TIME") -> GameDecision(PositionType.FIRST_TIME_SHOT, "İlk şut", "İlk şut")
-        listOf("SWIPE TOWARDS GOAL", "SWIPE TOWARD THE GOAL", "TAP WHERE YOU WANT TO SHOOT", "TAKE THE SHOT", "HIT THE BACK OF THE NET").any { text.contains(it) } -> GameDecision(PositionType.NORMAL_SHOT, "Şut", "Şut")
+        listOf("SWIPE TOWARDS GOAL", "SWIPE TOWARD THE GOAL", "TAP WHERE YOU WANT TO SHOOT", "TAKE THE SHOT", "HIT THE BACK OF THE NET", "ONE ON ONE").any { text.contains(it) } -> GameDecision(PositionType.NORMAL_SHOT, "Şut", "Şut")
         else -> null
     }
 
@@ -414,7 +417,9 @@ class TouchService : AccessibilityService() {
 
     private fun analyzeKeeperProfile(text: String) = KeeperProfile(
         lowShotsWeak = listOf("LOW SHOTS TROUBLE HIM", "LOW SHOTS TROUBLE", "LOW SHOTS", "SHOTS ALONG THE GROUND", "GROUND SHOTS", "STRUGGLES WITH LOW").any { text.contains(it) },
-        highShotsWeak = listOf("HIGH SHOTS TROUBLE HIM", "HIGH SHOTS TROUBLE", "STRUGGLES WITH HIGH", "WEAK AGAINST HIGH SHOTS").any { text.contains(it) }
+        highShotsWeak = listOf("HIGH SHOTS TROUBLE HIM", "HIGH SHOTS TROUBLE", "STRUGGLES WITH HIGH", "WEAK AGAINST HIGH SHOTS").any { text.contains(it) },
+        aerialStrong = listOf("TAKES EVERYTHING IN THE AIR", "GOOD IN THE AIR", "STRONG IN THE AIR", "DOMINATES IN THE AIR").any { text.contains(it) },
+        aerialWeak = listOf("WEAK IN THE AIR", "STRUGGLES WITH CROSSES", "POOR IN THE AIR").any { text.contains(it) }
     )
 
     private fun processChipShot(visual: VisualAnalysis?) {
@@ -447,8 +452,8 @@ class TouchService : AccessibilityService() {
         var tx = visual.shotTargetX ?: (goal.x + goal.width * 0.74f)
         if (isWindy) tx = (tx - goal.width * 0.12f).coerceIn(goal.x + goal.width * 0.16f, goal.x + goal.width * 0.84f)
         val ty = when {
-            profile.lowShotsWeak -> goal.y + goal.height * 0.78f
-            profile.highShotsWeak -> goal.y + goal.height * 0.24f
+            profile.lowShotsWeak || profile.aerialStrong -> goal.y + goal.height * 0.78f
+            profile.highShotsWeak || profile.aerialWeak -> goal.y + goal.height * 0.24f
             isFreeKick -> goal.y + goal.height * 0.28f
             else -> visual.shotTargetY ?: (goal.y + goal.height * 0.48f)
         }
