@@ -138,7 +138,7 @@ class TouchService : AccessibilityService() {
         val prefs = getSharedPreferences("golbot_prefs", MODE_PRIVATE)
         val raw = prefs.getString(
             "blocked_words",
-            "FINISH MATCH,MACI BITIR,MAÇI BİTİR,WATCH AD,WATCH VIDEO,WATCH,FREE AD,REWARD,VIDEO,SKIP AD,SPONSOR,15 GOLD,GOLD,INVEST,CITY,TOWN,GO INTO TOWN,HEAD INTO TOWN,DOWNTOWN"
+            "FINISH MATCH,MACI BITIR,MAÇI BİTİR,WATCH AD,WATCH VIDEO,WATCH,FREE AD,REWARD,VIDEO,SKIP AD,SPONSOR,15 GOLD,GOLD,INVEST,CITY,TOWN,GO INTO TOWN,HEAD INTO TOWN,DOWNTOWN,MAP,TRAVEL,STORE,SETTINGS,GO TO VAR,VAR,REPLAY,DOUBLE IT,TRY AGAIN"
         ) ?: ""
         dynamicBlockedWords = raw.split(",").map { normalize(it) }.filter { it.isNotBlank() }
         dribbleDurationMs = prefs.getLong("dribble_duration", 480L).coerceIn(200L, 1200L)
@@ -149,7 +149,7 @@ class TouchService : AccessibilityService() {
     private fun updateDot(running: Boolean) {
         handler.post {
             statusDot?.setTextColor(if (running) Color.parseColor("#00E676") else Color.parseColor("#FF5252"))
-            statusDot?.text = if (running) "●" else "●"
+            statusDot?.text = "●"
         }
     }
 
@@ -407,7 +407,7 @@ class TouchService : AccessibilityService() {
         return when {
             button.contains("ACCEPT THE GOAL") || button.contains("ACCEPT GOAL") -> "ACCEPT THE GOAL"
             button == "PLAY ON" || (allText.contains("ONE MORE CHANCE") && button.contains("PLAY ON")) -> "PLAY ON"
-            button.contains("GRAB THE BALL") || button.contains("TAKE THE SHOT") && allText.contains("KEY MOMENT") -> "GRAB THE BALL AND TAKE THE SHOT"
+            button.contains("GRAB THE BALL") || (button.contains("TAKE THE SHOT") && allText.contains("KEY MOMENT")) -> "GRAB THE BALL AND TAKE THE SHOT"
             button.contains("STEP UP TO THE BALL") -> "STEP UP TO THE BALL"
             button.contains("GO FOR THE HEADER") -> "GO FOR THE HEADER"
             button.contains("HIT THE BACK OF THE NET") -> "HIT THE BACK OF THE NET"
@@ -534,8 +534,11 @@ class TouchService : AccessibilityService() {
         if (now - lastAutoActionTime < autoActionCooldown) return
         val goal = visual?.likelyGoalRegion
         val start = mapScreenshotPointToScreen(bitmap.width * 0.50f, bitmap.height * 0.72f, bitmap.width, bitmap.height) ?: return
-        val end = if (goal != null) mapScreenshotPointToScreen(goal.x + goal.width * 0.50f, goal.y + goal.height * 0.18f, bitmap.width, bitmap.height)
-        else mapScreenshotPointToScreen(bitmap.width * 0.50f, bitmap.height * 0.38f, bitmap.width, bitmap.height) ?: return
+        val end = (if (goal != null) {
+            mapScreenshotPointToScreen(goal.x + goal.width * 0.50f, goal.y + goal.height * 0.18f, bitmap.width, bitmap.height)
+        } else {
+            mapScreenshotPointToScreen(bitmap.width * 0.50f, bitmap.height * 0.38f, bitmap.width, bitmap.height)
+        }) ?: return
         actionTriggered = true; lastAutoActionTime = now
         if (!swipe(start.x, start.y, end.x, end.y, 620L)) actionTriggered = false
     }
