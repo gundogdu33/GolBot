@@ -571,7 +571,7 @@ class TouchService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastAutoActionTime < autoActionCooldown) return
         val goal = visual?.likelyGoalRegion
-        val side = if (goal != null && visual.likelyKeeperRegion != null) {
+        val side = if (visual != null && goal != null && visual.likelyKeeperRegion != null) {
             val gc = goal.x + goal.width / 2.0
             if (visual.likelyKeeperRegion.x + visual.likelyKeeperRegion.width / 2.0 < gc) 1 else -1
         } else penaltySideToggle
@@ -641,11 +641,11 @@ class TouchService : AccessibilityService() {
         instructionMisses = 0; if (!isRunning) return
         val goal = visual?.likelyGoalRegion; val profile = analyzeKeeperProfile(text); val tight = visual?.isTightAngle == true
         var tx = if (goal != null) {
-            val keeper = visual.likelyKeeperRegion; val gc = goal.x + goal.width / 2.0
+            val keeper = visual?.likelyKeeperRegion; val gc = goal.x + goal.width / 2.0
             if (tight) {
                 val farSideRight = if (keeper != null) (keeper.x + keeper.width / 2.0) < gc else (gc < bitmap.width * 0.50)
                 goal.x + goal.width * (if (farSideRight) 0.82f else 0.18f)
-            } else visual.shotTargetX ?: (goal.x + goal.width * 0.76f)
+            } else visual?.shotTargetX ?: (goal.x + goal.width * 0.76f)
         } else bitmap.width * (if (penaltySideToggle > 0) 0.74f else 0.26f)
         if (isWindy) {
             val minX = goal?.let { it.x + it.width * 0.20f } ?: (bitmap.width * 0.22f)
@@ -656,7 +656,7 @@ class TouchService : AccessibilityService() {
         val ty = if (goal != null) when {
             tight -> goal.y + goal.height * 0.26f; profile.lowShotsWeak || profile.aerialStrong -> goal.y + goal.height * 0.74f
             profile.highShotsWeak || profile.aerialWeak -> goal.y + goal.height * 0.26f; isFreeKick -> goal.y + goal.height * 0.28f
-            else -> visual.shotTargetY ?: (goal.y + goal.height * 0.45f)
+            else -> visual?.shotTargetY ?: (goal.y + goal.height * 0.45f)
         } else bitmap.height * (if (isFreeKick) 0.35f else 0.42f)
         val ox = previousTargetX; val oy = previousTargetY
         stableShotFrames = if (ox != null && oy != null && abs(tx - ox) + abs(ty - oy) <= targetStabilityLimit) stableShotFrames + 1 else 1
@@ -783,10 +783,20 @@ class TouchService : AccessibilityService() {
     }
 
     private fun normalize(value: String) = value.uppercase().replace(Regex("[^A-Z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    // Kelimelerin tamamı, sırayla ve yan yana geçmeli (küçük OCR hatasına izin verilir)
     private fun containsFuzzy(text: String, needle: String): Boolean {
-        if (text.contains(needle)) return true
-        val tokens = needle.split(" ").filter { it.length >= 4 }
-        return tokens.isNotEmpty() && tokens.all { tok -> text.split(" ").any { word -> word.contains(tok) || (abs(word.length - tok.length) <= 1 && levenshteinDistance(word, tok) <= 1) } }
+        val words = text.split(" ")
+        val tokens = needle.split(" ")
+        if (tokens.size > words.size) return false
+        return (0..words.size - tokens.size).any { start ->
+            tokens.indices.all { i -> wordMatches(words[start + i], tokens[i]) }
+        }
+    }
+    private fun wordMatches(word: String, token: String): Boolean {
+        if (word == token) return true
+        if (token.length < 4) return false
+        if (token.length >= 5 && word.startsWith(token)) return true
+        return token.length >= 5 && abs(word.length - token.length) <= 1 && levenshteinDistance(word, token) <= 1
     }
     private fun levenshteinDistance(a: String, b: String): Int {
         val dp = IntArray(b.length + 1) { it }
