@@ -130,7 +130,7 @@ class TouchService : AccessibilityService() {
             updateDot(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) takeGameScreenshot()
             else stopBot("Android sürümü desteklenmiyor")
-            handler.postDelayed(this, loopDelayMs)
+            handler.postDelayed(this, loopDelayMs.coerceAtMost(350L))
         }
     }
 
@@ -301,6 +301,16 @@ class TouchService : AccessibilityService() {
                 val text = normalize(result.text)
                 if (containsFuzzy(text, "HEADING TO THE CITY") || containsFuzzy(text, "PREPARING THE CITY")) return@addOnSuccessListener
                 if (isMatchResultScreen(text) || containsFuzzy(text, "WEEKEND")) { menuTapCount = 0; lastTapText = ""; actionTriggered = false }
+                if (handleUiScreen(result, bitmap, text)) return@addOnSuccessListener
+                val ring = if (pitchDetected) findRing(bitmap) else null
+                if (ring != null) {
+                    val goal = visual?.likelyGoalRegion
+                    if (containsFuzzy(text, "EKRANA DOKUN")) scheduleRingTap(ring.first, ring.second, bitmap.width, bitmap.height)
+                    else if (goal != null) scheduleRingTap(visual?.shotTargetX ?: (goal.x + goal.width * 0.80f),
+                        visual?.shotTargetY ?: (goal.y + goal.height * 0.45f), bitmap.width, bitmap.height)
+                    return@addOnSuccessListener
+                }
+                if (containsFuzzy(text, "HALKA DOLUNCA")) return@addOnSuccessListener
                 val decision = analyzeGameDecision(text)
                 if (analyzeMenu(result, bitmap, pitchDetected, decision)) return@addOnSuccessListener
                 if (decision?.type != PositionType.RESULT && System.currentTimeMillis() - lastHandledResultTime > 2200L) {
@@ -329,11 +339,93 @@ class TouchService : AccessibilityService() {
                         else -> Unit
                     }
                 } else registerInstructionMiss()
-                if (pitchDetected && (fastLaneActive || visual?.likelyGoalRegion != null)) {
-                    menuTapCount = 0; processPitchFallback(bitmap, visual, text, fastLaneActive)
-                }
             }
             .addOnCompleteListener { bitmap.recycle(); screenshotBusy = false }
+    }
+
+    // Menü ve karar ekranları: burada şut/çalım hareketi yapılmaz
+    private fun handleUiScreen(result: Text, bitmap: Bitmap, text: String): Boolean {
+        val lines = result.textBlocks.flatMap { it.lines }.mapNotNull { l -> l.boundingBox?.let { normalize(l.text) to it } }
+        if (containsFuzzy(text, "DRESSING ROOM")) {
+            tapUi(bitmap, bitmap.width * 0.078f, bitmap.height * 0.078f) // geri oku
+            return true
+        }
+        if (containsFuzzy(text, "DECISION") || containsFuzzy(text, "KEY MOMENT")) {
+            val options = lines.filter { it.second.centerY() > bitmap.height * 0.55f }
+            val choice = options.firstOrNull { containsFuzzy(it.first, "COACH TRUST") }
+                ?: options.firstOrNull { (t, b) -> listOf("MEDIA", "TEAM", "MORALE", "FANS").any { t.startsWith(it) } && hasGreenUpArrowNear(bitmap, b) }
+            if (choice != null) {
+                tapUi(bitmap, choice.second.exactCenterX(), choice.second.exactCenterY())
+                return true
+            }
+        }
+        val start = lines.firstOrNull { (t, b) -> (t == "BASLA" || (containsFuzzy(text, "KEY MOMENT") && b.centerY() > bitmap.height * 0.80f && !isBlockedButtonText(t))) && isGreenButton(bitmap, b) }
+        if (start != null) {
+            tapUi(bitmap, start.second.exactCenterX(), start.second.exactCenterY())
+            return true
+        }
+        val cont = lines.firstOrNull { it.first == "CONTINUE" && isGreenButton(bitmap, it.second) }
+        if (cont != null) {
+            tapUi(bitmap, cont.second.exactCenterX(), cont.second.exactCenterY())
+            return true
+        }
+        if (listOf("FINISH MATCH", "NEXT MATCH", "GOAL CELEBRATION", "VAR CHECK").any { containsFuzzy(text, it) }) {
+            analyzeMenu(result, bitmap, false, null)
+            return true
+        }
+        return false
+    }
+
+    private fun tapUi(bitmap: Bitmap, x: Float, y: Float) {
+        val now = System.currentTimeMillis()
+        if (now - lastMenuTapTime < 900L) return
+        val p = mapScreenshotPointToScreen(x, y, bitmap.width, bitmap.height) ?: return
+        if (tap(p.x, p.y)) { lastMenuTapTime = now; lastProgressTime = now; resetActionTracking() }
+    }
+
+    private var ringTapPending = false
+    private var ringDelayMs = 400L
+
+    private fun findRing(bitmap: Bitmap): Pair<Float, Float>? {
+        val rgba = Mat(); val hsv = Mat(); val mask = Mat(); val work = Mat(); val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        try {
+            Utils.bitmapToMat(bitmap, rgba); Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGB2HSV)
+            Core.inRange(hsv, Scalar(0.0, 0.0, 170.0), Scalar(180.0, 75.0, 255.0), mask)
+            mask.copyTo(work)
+            Imgproc.findContours(work, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
+            val k = bitmap.width / 720.0
+            for (c in contours) {
+                val r = Imgproc.boundingRect(c)
+                if (r.width < 80 * k || r.width > 210 * k || r.width.toDouble() / r.height !in 0.9..3.8 ||
+                    r.y <= bitmap.height * 0.25 || r.y >= bitmap.height * 0.88) continue
+                val box = (r.width * r.height).toDouble()
+                if (Imgproc.contourArea(c) / box !in 0.70..0.86) continue
+                val part = mask.submat(r); val fill = Core.countNonZero(part) / box; part.release()
+                if (fill > 0.55) continue
+                val cx = r.x + r.width / 2; val cy = r.y + r.height / 2
+                var bright = 0
+                for (dy in -2..2) for (dx in -2..2) {
+                    val p = bitmap.getPixel(cx + dx, cy + dy)
+                    if (max(Color.red(p), Color.green(p)) > 150) bright++
+                }
+                if (bright >= 15) return Pair(cx.toFloat(), cy.toFloat())
+            }
+            return null
+        } catch (_: Exception) { return null } finally {
+            rgba.release(); hsv.release(); mask.release(); work.release(); hierarchy.release(); contours.forEach { it.release() }
+        }
+    }
+
+    // Halka görününce, dolmasını bekleyip dokun
+    private fun scheduleRingTap(x: Float, y: Float, w: Int, h: Int) {
+        if (ringTapPending || System.currentTimeMillis() - lastAutoActionTime < 1500L) return
+        val p = mapScreenshotPointToScreen(x, y, w, h) ?: return
+        ringTapPending = true
+        handler.postDelayed({
+            ringTapPending = false
+            if (isRunning && tap(p.x, p.y)) { lastAutoActionTime = System.currentTimeMillis(); lastProgressTime = lastAutoActionTime }
+        }, ringDelayMs)
     }
 
     private fun processPitchFallback(bitmap: Bitmap, visual: VisualAnalysis?, text: String, fastLane: Boolean) {
@@ -383,7 +475,8 @@ class TouchService : AccessibilityService() {
             containsFuzzy(text, "GOAL") -> "GOAL"
             else -> "UNKNOWN_RESULT"
         }
-        if (containsFuzzy(text, "EARLY")) aerialExtraDelayMs = (aerialExtraDelayMs + 250L).coerceAtMost(950L)
+        if (resultKey != lastHandledResult && containsFuzzy(text, "EARLY")) ringDelayMs = (ringDelayMs + 100L).coerceAtMost(700L)
+        if (resultKey != lastHandledResult && containsFuzzy(text, "LATE")) ringDelayMs = (ringDelayMs - 100L).coerceAtLeast(100L)
         if (resultKey != lastHandledResult) {
             if (resultKey == "YOU LOST THE BALL") { if (lastDribbleDirection < 0) leftDribbleLosses++ else if (lastDribbleDirection > 0) rightDribbleLosses++ }
             if (resultKey == "SAVED" || resultKey == "YOU MISSED IT") { penaltySideToggle = -penaltySideToggle; nextPreferredDirection = -nextPreferredDirection }
@@ -445,26 +538,11 @@ class TouchService : AccessibilityService() {
         }
         if (!pitchDetected && decision == null) for (block in cardBlocks) if (block.score >= 95) candidates.add(Triple("SMART_CARD", block.bounds, block.score))
         val now = System.currentTimeMillis(); val watchdogUnlock = now - lastProgressTime > 3200L
-        if (candidates.isEmpty()) {
-            if (!pitchDetected && decision == null && watchdogUnlock) {
-                val bestBlock = cardBlocks.filter { it.score > -40 }.maxByOrNull { it.score }
-                val targetBounds = bestBlock?.bounds ?: allLines.filter { (t, b) ->
-                    !isBlockedButtonText(t) && !isCityZoneBounds(b, bitmap.height) && !isPassComment(t) && b.centerY() > bitmap.height * 0.40f && t.length >= 4
-                }.maxByOrNull { it.second.centerY() }?.second
-                if (targetBounds != null && now - lastMenuTapTime >= menuTapCooldown) {
-                    val p = mapScreenshotPointToScreen(targetBounds.centerX().toFloat(), targetBounds.centerY().toFloat(), bitmap.width, bitmap.height)
-                    if (p != null && tap(p.x, p.y)) {
-                        lastMenuTapTime = now; lastTapTime = now; lastTapText = "SMART_FALLBACK"; menuTapCount++; lastProgressTime = now; resetActionTracking()
-                    }
-                    return true
-                }
-            }
-            return false
-        }
+        if (candidates.isEmpty()) return false // tanımadığı yere basma
         if (!watchdogUnlock && (now - lastMenuTapTime < menuTapCooldown || menuTapCount >= maximumMenuTaps)) return true
         val nonGreenAllowed = setOf(
             "TUTORIAL_DISMISS", "COACH_TRUST_CARD", "SMART_CARD", "PLAY MATCH", "START MATCH", "TEAM_ARROW_CARD",
-            "ACCEPT THE GOAL", "PLAY ON", "END THE DAY", "NEXT DAY", "ASK JON FOR THE BALL", "SHOOT AGAIN",
+            "ACCEPT THE GOAL", "END THE DAY", "NEXT DAY", "ASK JON FOR THE BALL", "SHOOT AGAIN",
             "HOLD HIS FOOT STRETCH IT", "GET THE REFEREE TO STOP PLAY", "MATCH DAY TOMORROW I LL STAY IN",
             "WELL COOK TOGETHER AT HOME", "COME TO THE MATCH WE LL MEET AFTER", "BE PATIENT HOLD YOUR POSITION",
             "KEEP IT SIMPLE SEE IT OUT", "LEAVE IT TO CRISTIAN", "STEP UP", "TAKE ON THE DEFENDER", "CONTINUE", "NEXT MATCH"
@@ -782,7 +860,21 @@ class TouchService : AccessibilityService() {
         }
     }
 
-    private fun normalize(value: String) = value.uppercase().replace(Regex("[^A-Z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    private fun normalize(value: String): String {
+        var t = value.uppercase().replace('İ', 'I').replace('Ş', 'S').replace('Ğ', 'G').replace('Ü', 'U').replace('Ö', 'O').replace('Ç', 'C')
+            .replace(Regex("[^A-Z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+        t = " $t "
+        for ((tr, en) in turkish) t = t.replace(" $tr ", " $en ")
+        return t.trim()
+    }
+    private val turkish = listOf(
+        "MACA DEVAM ET" to "CONTINUE", "BOYLE KABUL ET" to "CONTINUE", "SAG OL" to "CONTINUE", "DEVAM" to "CONTINUE",
+        "MACI BITIR" to "FINISH MATCH", "MACA CIK" to "PLAY MATCH", "SEHRE IN" to "CITY", "15 ALTIN" to "15 GOLD",
+        "VAR A GOTUR" to "GO TO VAR", "TEKRAR OYNA" to "REPLAY", "IKIYE KATLA" to "DOUBLE IT",
+        "KALEYE DOGRU KAYDIR" to "SWIPE TOWARD", "KALEYE KAYDIR" to "SWIPE TOWARD", "VURACAGIN YERE DOKUN" to "TAP WHERE YOU WANT",
+        "KRITIK AN" to "KEY MOMENT", "KARAR" to "DECISION", "HOCA GUVENI" to "COACH TRUST",
+        "TOPU KAPTIRDIN" to "LOST THE BALL", "ERKEN" to "EARLY", "GEC" to "LATE"
+    )
     // Kelimelerin tamamı, sırayla ve yan yana geçmeli (küçük OCR hatasına izin verilir)
     private fun containsFuzzy(text: String, needle: String): Boolean {
         val words = text.split(" ")
