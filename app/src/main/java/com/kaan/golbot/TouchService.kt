@@ -105,7 +105,7 @@ class TouchService : AccessibilityService() {
     private val fastShotCooldown = 250L
 
     private var lastDribbleTime = 0L
-    private val dribbleCooldown = 2000L
+    private val dribbleCooldown = 1600L
     private var lastDribbleDirection = 0
     private var leftDribbleLosses = 0
     private var rightDribbleLosses = 0
@@ -354,6 +354,26 @@ class TouchService : AccessibilityService() {
         return Regex("\\bAD\\b").containsMatchIn(text) || Regex("\\bADS\\b").containsMatchIn(text)
     }
 
+    private fun isPassComment(text: String): Boolean =
+        listOf("PASS", "TEAMMATE", "THROUGH BALL", "CROSS TO", "LAY IT OFF", "SQUARE IT").any { text.contains(it) }
+
+    private fun hasGreenUpArrowNear(bitmap: Bitmap, bounds: android.graphics.Rect): Boolean {
+        if (bitmap.width < 4 || bitmap.height < 4) return false
+        val left = (bounds.left - 36).coerceIn(0, bitmap.width - 1)
+        val right = (bounds.right + 120).coerceIn(left + 1, bitmap.width)
+        val top = (bounds.top - 16).coerceIn(0, bitmap.height - 1)
+        val bottom = (bounds.bottom + 48).coerceIn(top + 1, bitmap.height)
+        var g = 0; var c = 0
+        for (y in top until bottom step max(1, (bottom - top) / 14)) {
+            for (x in left until right step max(1, (right - left) / 20)) {
+                val p = bitmap.getPixel(x, y)
+                if (Color.green(p) > 95 && Color.green(p) > Color.red(p) * 1.25 && Color.green(p) > Color.blue(p) * 1.15) g++
+                c++
+            }
+        }
+        return c > 0 && g.toDouble() / c >= 0.06
+    }
+
     private fun processResult(text: String) {
         val now = System.currentTimeMillis()
         val resultKey = when {
@@ -387,7 +407,14 @@ class TouchService : AccessibilityService() {
             val bounds = line.boundingBox ?: continue
             if (normalized.isBlank() || isBlockedButtonText(normalized)) continue
             val allowed = allowedButton(normalized, allText)
-            if (allowed != null) candidates.add(Pair(allowed, bounds))
+            if (allowed != null) {
+                candidates.add(Pair(allowed, bounds))
+            } else if (!pitchDetected && decision == null && !isPassComment(normalized) &&
+                (normalized.contains("TEAM") || normalized.contains("MOMENT") || normalized.contains("DECISION")) &&
+                hasGreenUpArrowNear(bitmap, bounds)
+            ) {
+                candidates.add(Pair("TEAM_ARROW_CARD", bounds))
+            }
         }
         if (candidates.isEmpty()) return false
         val now = System.currentTimeMillis()
@@ -402,11 +429,12 @@ class TouchService : AccessibilityService() {
                 "RUN WITH IT", "FINISH IT" -> 95
                 "ASK JON FOR THE BALL", "SHOOT AGAIN" -> 90; "I M OUT" -> 88
                 "END THE DAY", "NEXT DAY" -> 85; "NEXT MATCH", "PLAY MATCH", "START MATCH" -> 80
+                "TEAM_ARROW_CARD" -> 78
                 "CONTINUE" -> 75; else -> 50
             }
         }
         val nonGreenAllowed = setOf(
-            "PLAY MATCH", "START MATCH",
+            "PLAY MATCH", "START MATCH", "TEAM_ARROW_CARD",
             "ACCEPT THE GOAL", "PLAY ON", "END THE DAY", "NEXT DAY", "ASK JON FOR THE BALL",
             "SHOOT AGAIN", "HOLD HIS FOOT STRETCH IT", "GET THE REFEREE TO STOP PLAY",
             "MATCH DAY TOMORROW I LL STAY IN", "WELL COOK TOGETHER AT HOME", "COME TO THE MATCH WE LL MEET AFTER",
@@ -491,7 +519,11 @@ class TouchService : AccessibilityService() {
         listOf("BICYCLE KICK", "OVERHEAD KICK", "VOLLEY", "CROSS INCOMING", "GO FOR THE HEADER").any { text.contains(it) } -> GameDecision(PositionType.BICYCLE_KICK, "Rövaşata / Kafa", "Rövaşata")
         listOf("PENALTY", "SHOOTOUT").any { text.contains(it) } -> GameDecision(PositionType.PENALTY, "Penaltı", "Penaltı")
         listOf("FREE KICK", "OVER THE WALL", "BEND IT", "STEP UP TO THE BALL", "GRAB THE BALL").any { text.contains(it) } -> GameDecision(PositionType.FREE_KICK, "Frikik", "Frikik")
-        listOf("CENTRAL DRIBBLE", "WITH A DRIBBLE", "HOLD AND DRAG LEFT OR RIGHT", "BEAT YOUR MAN", "BEAT THE DEFENDER", "DRIBBLE THE BALL", "DRIBBLE", "IT S YOUR TURN").any { text.contains(it) } -> GameDecision(PositionType.DRIBBLE, "Çalım", "Çalım")
+        listOf(
+            "SLALOM", "SLALOM TIME", "CENTRAL DRIBBLE", "WITH A DRIBBLE", "HOLD AND DRAG LEFT OR RIGHT",
+            "BEAT YOUR MAN", "BEAT THE DEFENDER", "DRIBBLE THE BALL", "DRIBBLE", "TAKE ON",
+            "WEAVE", "NUTMEG", "STEP OVER", "FEINT", "SOLO RUN", "IT S YOUR TURN"
+        ).any { text.contains(it) } -> GameDecision(PositionType.DRIBBLE, "Çalım", "Çalım")
         listOf("TAP THE RING YOUR TEAMMATE", "SWIPE TO GOAL SHOOT", "TAP TEAMMATE PASS", "SWIPE AT GOAL TO SHOOT", "TAKE THE PASS AND SHOOT", "PASS TO YOUR TEAMMATE").any { text.contains(it) } -> GameDecision(PositionType.PASS, "Pas/Şut", "Pas/Şut")
         listOf("CONTROL IT", "CONTROL THE BALL").any { text.contains(it) } -> GameDecision(PositionType.CONTROL, "Kontrol", "Kontrol")
         listOf("TIMING", "TIME IT", "TAP NOW").any { text.contains(it) } -> GameDecision(PositionType.TIMING, "Zamanlama", "Zamanlama")
@@ -671,7 +703,11 @@ class TouchService : AccessibilityService() {
 
     private fun processDribble(bitmap: Bitmap, text: String) {
         if (!isRunning) return
-        val prompt = if (text.contains("HOLD AND DRAG")) "HOLD AND DRAG" else "DRIBBLE"
+        val prompt = when {
+            text.contains("SLALOM") -> "SLALOM"
+            text.contains("HOLD AND DRAG") -> "HOLD AND DRAG"
+            else -> "DRIBBLE"
+        }
         if (prompt != lastDribblePrompt) { lastDribblePrompt = prompt; actionTriggered = false }
         if (actionTriggered) return
         val now = System.currentTimeMillis()
@@ -685,12 +721,17 @@ class TouchService : AccessibilityService() {
             }
         }
         val cx = bitmap.width / 2f; val cy = bitmap.height * 0.72f
-        val ex = (cx + dir * bitmap.width * dribbleDistanceRatio).coerceIn(bitmap.width * 0.12f, bitmap.width * 0.88f)
+        val ratio = if (prompt == "SLALOM") (dribbleDistanceRatio * 1.15f).coerceAtMost(0.45f) else dribbleDistanceRatio
+        val ex = (cx + dir * bitmap.width * ratio).coerceIn(bitmap.width * 0.12f, bitmap.width * 0.88f)
         val ps = mapScreenshotPointToScreen(cx, cy, bitmap.width, bitmap.height) ?: return
         val pe = mapScreenshotPointToScreen(ex, cy, bitmap.width, bitmap.height) ?: return
         actionTriggered = true
-        if (swipe(ps.x, ps.y, pe.x, pe.y, dribbleDurationMs)) {
+        val duration = if (prompt == "SLALOM") (dribbleDurationMs * 1.15f).toLong().coerceAtMost(1200L) else dribbleDurationMs
+        if (swipe(ps.x, ps.y, pe.x, pe.y, duration)) {
             lastDribbleTime = now; lastDribbleDirection = dir; nextPreferredDirection = -dir
+            handler.postDelayed({
+                if (isRunning && prompt == "SLALOM") actionTriggered = false
+            }, 520L)
         } else actionTriggered = false
     }
 
