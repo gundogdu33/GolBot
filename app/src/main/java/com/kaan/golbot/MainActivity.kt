@@ -1,4 +1,3 @@
-```kotlin
 package com.kaan.golbot
 
 import android.content.Context
