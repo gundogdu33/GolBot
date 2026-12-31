@@ -392,9 +392,12 @@ class TouchService : AccessibilityService() {
             }
     }
 
-    // REKLAM / ALTIN / YATIRIM TUZAĞI FİLTRESİ
+    // REKLAM / ALTIN / YATIRIM / MAÇI BİTİR TUZAĞI FİLTRESİ
     private fun isBlockedButtonText(text: String): Boolean {
-        return text.contains("WATCH AD") ||
+        return text.contains("FINISH MATCH") ||
+            text.contains("MACI BITIR") ||
+            text.contains("MAÇI BİTİR") ||
+            text.contains("WATCH AD") ||
             text.contains("WATCH VIDEO") ||
             text.contains("WATCH") ||
             text.contains("FREE AD") ||
