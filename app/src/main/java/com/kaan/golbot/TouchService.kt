@@ -138,7 +138,7 @@ class TouchService : AccessibilityService() {
         val prefs = getSharedPreferences("golbot_prefs", MODE_PRIVATE)
         val raw = prefs.getString(
             "blocked_words",
-            "FINISH MATCH,MACI BITIR,MAÇI BİTİR,WATCH AD,WATCH VIDEO,WATCH,FREE AD,REWARD,VIDEO,SKIP AD,SPONSOR,15 GOLD,GOLD,INVEST,CITY,TOWN,GO INTO TOWN,HEAD INTO TOWN,DOWNTOWN,MAP,TRAVEL,STORE,SETTINGS,GO TO VAR,VAR,REPLAY,DOUBLE IT,TRY AGAIN"
+            "FINISH MATCH,MACI BITIR,MAÇI BİTİR,WATCH AD,WATCH VIDEO,WATCH,FREE AD,REWARD,VIDEO,SKIP AD,SPONSOR,15 GOLD,GOLD,INVEST,CITY,TOWN,GO INTO TOWN,HEAD INTO TOWN,DOWNTOWN"
         ) ?: ""
         dynamicBlockedWords = raw.split(",").map { normalize(it) }.filter { it.isNotBlank() }
         dribbleDurationMs = prefs.getLong("dribble_duration", 480L).coerceIn(200L, 1200L)
@@ -380,6 +380,7 @@ class TouchService : AccessibilityService() {
             }
         }
         val nonGreenAllowed = setOf(
+            "PLAY MATCH", "START MATCH",
             "ACCEPT THE GOAL", "PLAY ON", "END THE DAY", "NEXT DAY", "ASK JON FOR THE BALL",
             "SHOOT AGAIN", "HOLD HIS FOOT STRETCH IT", "GET THE REFEREE TO STOP PLAY",
             "MATCH DAY TOMORROW I LL STAY IN", "WELL COOK TOGETHER AT HOME", "COME TO THE MATCH WE LL MEET AFTER",
@@ -428,7 +429,7 @@ class TouchService : AccessibilityService() {
             button.contains("COME TO THE MATCH") -> "COME TO THE MATCH WE LL MEET AFTER"
             button.contains("END THE DAY") && dayEnd -> "END THE DAY"
             button == "NEXT DAY" -> "NEXT DAY"
-            (button == "START MATCH" || button == "PLAY MATCH") && !matchResult -> button
+            (button.contains("PLAY MATCH") || button.contains("START MATCH")) && !matchResult -> if (button.contains("PLAY MATCH")) "PLAY MATCH" else "START MATCH"
             button == "NEXT MATCH" -> "NEXT MATCH"
             button == "CONTINUE MATCH" || button == "RESUME MATCH" || button == "RESUME" -> button
             button == "CONTINUE" -> "CONTINUE"
@@ -445,16 +446,16 @@ class TouchService : AccessibilityService() {
     private fun isGreenButton(bitmap: Bitmap, bounds: android.graphics.Rect): Boolean {
         if (bitmap.width < 2 || bitmap.height < 2) return false
         val cx = (bounds.left + bounds.right) / 2; val cy = (bounds.top + bounds.bottom) / 2
-        val hw = max(30, bounds.width() * 2); val hh = max(16, bounds.height() * 2)
+        val hw = max(40, bounds.width() * 2); val hh = max(22, bounds.height() * 2)
         val left = (cx - hw).coerceIn(0, bitmap.width - 1); val right = (cx + hw).coerceIn(left + 1, bitmap.width)
         val top = (cy - hh).coerceIn(0, bitmap.height - 1); val bottom = (cy + hh).coerceIn(top + 1, bitmap.height)
         var g = 0; var c = 0
         for (y in top until bottom step max(1, (bottom - top) / 16)) for (x in left until right step max(1, (right - left) / 24)) {
             val p = bitmap.getPixel(x, y)
-            if (Color.green(p) > 65 && Color.green(p) > Color.red(p) * 1.15 && Color.green(p) > Color.blue(p) * 1.10) g++
+            if (Color.green(p) > 55 && Color.green(p) > Color.red(p) * 1.12 && Color.green(p) > Color.blue(p) * 1.08) g++
             c++
         }
-        return c > 0 && g.toDouble() / c >= 0.12
+        return c > 0 && g.toDouble() / c >= 0.08
     }
 
     private fun analyzeGameDecision(text: String): GameDecision? = when {
