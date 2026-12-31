@@ -1,3 +1,4 @@
+```kotlin
 package com.kaan.golbot
 
 import android.content.Context
@@ -107,8 +108,9 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 pendingStart?.let { handler.removeCallbacks(it) }
                 pendingStart = null
-                TouchService.instance?.stopBot()
-                TouchService.instance?.hideFloatingControls()
+                val service = TouchService.instance
+                service?.stopBot()
+                service?.hideFloatingControls()
                 statusText.text = "Durum: Bot durduruldu"
                 Toast.makeText(this@MainActivity, "Bot durduruldu.", Toast.LENGTH_SHORT).show()
             }
@@ -211,3 +213,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+```
