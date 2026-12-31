@@ -350,14 +350,42 @@ class TouchService : AccessibilityService() {
             tapUi(bitmap, bitmap.width * 0.078f, bitmap.height * 0.078f) // geri oku
             return true
         }
-        if (containsFuzzy(text, "DECISION") || containsFuzzy(text, "KEY MOMENT")) {
-            val options = lines.filter { it.second.centerY() > bitmap.height * 0.55f }
-            val choice = options.firstOrNull { containsFuzzy(it.first, "COACH TRUST") }
-                ?: options.firstOrNull { (t, b) -> listOf("MEDIA", "TEAM", "MORALE", "FANS").any { t.startsWith(it) } && hasGreenUpArrowNear(bitmap, b) }
-            if (choice != null) {
-                tapUi(bitmap, choice.second.exactCenterX(), choice.second.exactCenterY())
+        fun press(line: Pair<String, android.graphics.Rect>?): Boolean {
+            if (line == null) return false
+            tapUi(bitmap, line.second.exactCenterX(), line.second.exactCenterY())
+            return true
+        }
+        // Altin/reklam teklifi: alttaki yaziyla gec, yesil dugmeye basma
+        if (containsFuzzy(text, "ONE MORE CHANCE") || containsFuzzy(text, "OFFSIDE CHECK") || containsFuzzy(text, "TO VAR") || containsFuzzy(text, "15 GOLD")) {
+            val pass = lines.filter { (t, b) -> b.centerY() > bitmap.height * 0.80f && (t == "PLAY ON" || t == "CONTINUE" || t.startsWith("ACCEPT")) }
+                .maxByOrNull { it.second.centerY() }
+            if (press(pass)) return true
+        }
+        if (press(lines.firstOrNull { it.first.endsWith("END THE DAY") })) return true
+        // Sehir/arkadas secimi karti
+        if (!containsFuzzy(text, "DECISION") && (containsFuzzy(text, "PROFESSIONALISM") || containsFuzzy(text, "IN TOWN"))) {
+            val opts = lines.filter { (t, b) -> b.centerY() > bitmap.height * 0.6f && b.left < bitmap.width * 0.14f && t.length >= 8 }.sortedBy { it.second.top }
+            val pro = opts.indexOfFirst { containsFuzzy(it.first, "PROFESSIONALISM") }
+            if (press(if (pro > 0) opts[pro - 1] else opts.firstOrNull())) return true
+        }
+        val green = findGreenButton(bitmap)
+        if (green != null) {
+            val inside = lines.filter { green.contains(it.second.centerX(), it.second.centerY()) }
+            if (inside.none { isBlockedButtonText(it.first) }) {
+                tapUi(bitmap, green.exactCenterX(), green.exactCenterY())
                 return true
             }
+        }
+        if (containsFuzzy(text, "DECISION") || containsFuzzy(text, "KEY MOMENT")) {
+            val options = lines.filter { it.second.centerY() > bitmap.height * 0.55f }
+            val header = lines.firstOrNull { containsFuzzy(it.first, "KEY MOMENT") || containsFuzzy(it.first, "DECISION") }?.second
+            val boxed = options.filter { (t, b) ->
+                header != null && b.top > header.bottom && b.left < bitmap.width * 0.14f && t.length >= 4 && !isBlockedButtonText(t)
+            }.sortedBy { it.second.top }
+            // once hoca guveni artan, sonra sut secenegi, sonra ilk secenek
+            val trust = options.firstOrNull { containsFuzzy(it.first, "COACH TRUST") && hasGreenText(bitmap, it.second) }
+            val shoot = boxed.firstOrNull { (t, _) -> listOf("STEP UP", "SHOOT AGAIN", "ASK JON", "TAKE ON", "FINISH", "SHOOT IT").any { t.startsWith(it) } }
+            if (press(if (containsFuzzy(text, "KEY MOMENT")) shoot ?: trust ?: boxed.firstOrNull() else trust ?: boxed.firstOrNull())) return true
         }
         val start = lines.firstOrNull { (t, b) -> (t == "BASLA" || (containsFuzzy(text, "KEY MOMENT") && b.centerY() > bitmap.height * 0.80f && !isBlockedButtonText(t))) && isGreenButton(bitmap, b) }
         if (start != null) {
@@ -374,6 +402,43 @@ class TouchService : AccessibilityService() {
             return true
         }
         return false
+    }
+
+    // Geniş, düz yeşil dikdörtgen = ana düğme (CONTINUE, PLAY MATCH vb.)
+    private fun findGreenButton(bitmap: Bitmap): android.graphics.Rect? {
+        val rgba = Mat(); val hsv = Mat(); val mask = Mat(); val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        try {
+            Utils.bitmapToMat(bitmap, rgba); Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGB2HSV)
+            Core.inRange(hsv, Scalar(60.0, 150.0, 80.0), Scalar(95.0, 255.0, 200.0), mask)
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            for (c in contours) {
+                val r = Imgproc.boundingRect(c)
+                if (r.width >= bitmap.width * 0.44 && r.x > bitmap.width / 72 && r.x + r.width < bitmap.width - bitmap.width / 72 && isFlat(hsv, r) && r.height >= bitmap.height * 0.04 && r.height <= bitmap.height * 0.09 &&
+                    Imgproc.contourArea(c) / (r.width * r.height) >= 0.9
+                ) return android.graphics.Rect(r.x, r.y, r.x + r.width, r.y + r.height)
+            }
+            return null
+        } catch (_: Exception) { return null } finally {
+            rgba.release(); hsv.release(); mask.release(); hierarchy.release(); contours.forEach { it.release() }
+        }
+    }
+
+    private fun hasGreenText(bitmap: Bitmap, b: android.graphics.Rect): Boolean {
+        for (y in b.top.coerceAtLeast(0) until b.bottom.coerceAtMost(bitmap.height)) for (x in b.left.coerceAtLeast(0) until b.right.coerceAtMost(bitmap.width) step 2) {
+            val p = bitmap.getPixel(x, y)
+            if (Color.green(p) > 140 && Color.green(p) > Color.red(p) * 1.4) return true
+        }
+        return false
+    }
+
+    // Dugme duz renklidir, cim degildir
+    private fun isFlat(hsv: Mat, r: Rect): Boolean {
+        val values = ArrayList<Double>()
+        for (y in r.y + 8 until r.y + r.height - 8 step 4) for (x in r.x + 8 until r.x + r.width - 8 step 4) hsv.get(y, x)?.let { values.add(it[2]) }
+        if (values.isEmpty()) return false
+        val median = values.sorted()[values.size / 2]
+        return values.count { abs(it - median) <= 6 } >= values.size * 0.75
     }
 
     private fun tapUi(bitmap: Bitmap, x: Float, y: Float) {
@@ -594,7 +659,6 @@ class TouchService : AccessibilityService() {
             containsFuzzy(button, "END THE DAY") && dayEnd -> "END THE DAY"
             containsFuzzy(button, "NEXT DAY") -> "NEXT DAY"
             (containsFuzzy(button, "PLAY MATCH") || containsFuzzy(button, "START MATCH")) && !matchResult -> if (containsFuzzy(button, "PLAY MATCH")) "PLAY MATCH" else "START MATCH"
-            containsFuzzy(button, "NEXT MATCH") -> "NEXT MATCH"
             containsFuzzy(button, "CONTINUE MATCH") || containsFuzzy(button, "RESUME MATCH") || button == "RESUME" -> button
             containsFuzzy(button, "CONTINUE") -> "CONTINUE"
             else -> null
@@ -633,7 +697,7 @@ class TouchService : AccessibilityService() {
         listOf("TIMING", "TIME IT", "TAP NOW").any { containsFuzzy(text, it) } -> GameDecision(PositionType.TIMING, "Zamanlama", "Zamanlama")
         containsFuzzy(text, "RUN WITH IT") -> GameDecision(PositionType.RUN, "İlerle", "İlerle")
         containsFuzzy(text, "FIRST TIME") -> GameDecision(PositionType.FIRST_TIME_SHOT, "İlk şut", "İlk şut")
-        listOf("SWIPE TOWARDS GOAL", "SWIPE TOWARD", "TAP WHERE YOU WANT", "TAKE THE SHOT", "BACK OF THE NET", "ONE ON ONE").any { containsFuzzy(text, it) } -> GameDecision(PositionType.NORMAL_SHOT, "Şut", "Şut")
+        listOf("SWIPE TOWARDS GOAL", "SWIPE TOWARD", "TAP WHERE YOU WANT", "TAKE THE SHOT", "BACK OF THE NET", "ONE ON ONE", "SWIPE TO GOAL").any { containsFuzzy(text, it) } -> GameDecision(PositionType.NORMAL_SHOT, "Şut", "Şut")
         else -> null
     }
 
@@ -677,13 +741,19 @@ class TouchService : AccessibilityService() {
     }
 
     private fun findGreenRingPoint(bitmap: Bitmap): Pair<Float, Float>? {
-        val w = bitmap.width; val h = bitmap.height; if (w < 100 || h < 100) return null
-        var sumX = 0.0; var sumY = 0.0; var count = 0
-        for (y in (h * 0.32f).toInt() until (h * 0.78f).toInt() step 8) for (x in (w * 0.12f).toInt() until (w * 0.92f).toInt() step 8) {
-            val p = bitmap.getPixel(x, y)
-            if (Color.green(p) > 130 && Color.green(p) > Color.red(p) * 1.45 && Color.green(p) > Color.blue(p) * 1.35) { sumX += x; sumY += y; count++ }
+        val rgba = Mat(); val hsv = Mat(); val mask = Mat(); val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        try {
+            Utils.bitmapToMat(bitmap, rgba); Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGB2HSV)
+            Core.inRange(hsv, Scalar(45.0, 70.0, 175.0), Scalar(80.0, 220.0, 255.0), mask)
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            val r = contours.map { Imgproc.boundingRect(it) }.filter {
+                it.width >= bitmap.width * 0.07 && it.width.toDouble() / it.height in 2.0..6.0 && it.y > bitmap.height * 0.3 && it.y < bitmap.height * 0.8
+            }.maxByOrNull { it.width } ?: return null
+            return Pair(r.x + r.width / 2f, r.y + r.height / 2f)
+        } catch (_: Exception) { return null } finally {
+            rgba.release(); hsv.release(); mask.release(); hierarchy.release(); contours.forEach { it.release() }
         }
-        return if (count >= 6) Pair((sumX / count).toFloat(), (sumY / count).toFloat()) else null
     }
 
     private fun processChipShot(visual: VisualAnalysis?, bitmap: Bitmap) {
@@ -757,7 +827,7 @@ class TouchService : AccessibilityService() {
         if (actionTriggered) return
         val now = System.currentTimeMillis(); if (now - lastDribbleTime < dribbleCooldown) return
         val dir = when {
-            containsFuzzy(text, "LEFT") -> -1; containsFuzzy(text, "RIGHT") -> 1
+            containsFuzzy(text, "LEFT") && !containsFuzzy(text, "RIGHT") -> -1; containsFuzzy(text, "RIGHT") && !containsFuzzy(text, "LEFT") -> 1
             else -> chooseDribbleDirection(bitmap).takeIf { it != 0 } ?: nextPreferredDirection
         }
         val cx = bitmap.width / 2f; val cy = bitmap.height * 0.72f
@@ -814,7 +884,7 @@ class TouchService : AccessibilityService() {
                 val ratio = r.width.toDouble() / r.height
                 r.width >= bitmap.width * 0.08 && r.height >= bitmap.height * 0.015 && ratio in 1.2..7.5 && r.x + r.width / 2 in (bitmap.width * 0.12).toInt()..(bitmap.width * 0.88).toInt()
             }
-            val goal = goalCandidates.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            val goal = findGoalFrame(whiteMask) ?: goalCandidates.maxByOrNull { it.width.toLong() * it.height.toLong() }
             var keeper: Rect? = null; var tx: Float? = null; var ty: Float? = null; var kc = 0; var isTightAngle = false
             if (goal != null) {
                 val aspect = goal.width.toDouble() / max(1, goal.height); val centerOffset = abs((goal.x + goal.width / 2.0) - bitmap.width / 2.0) / bitmap.width
@@ -839,6 +909,38 @@ class TouchService : AccessibilityService() {
             goalRegion?.release(); rgba.release(); hsv.release(); greenMask.release(); whiteMask.release(); upperWhiteMask.release()
             personMask.release(); notGreenMask.release(); notWhiteMask.release(); hierarchy.release(); keeperHierarchy.release()
             contours.forEach { it.release() }; keeperContours.forEach { it.release() }
+        }
+    }
+
+    // Kale = iki dik direk ve aralarinda beyaz ust direk
+    private fun findGoalFrame(white: Mat): Rect? {
+        val w = white.cols(); val h = white.rows()
+        val vertical = Mat(); val band = Mat(); val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        val tall = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, org.opencv.core.Size(1.0, 45.0 * w / 720))
+        val thick = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, org.opencv.core.Size(1.0, 7.0))
+        try {
+            Imgproc.morphologyEx(white, vertical, Imgproc.MORPH_OPEN, tall)
+            Imgproc.dilate(white, band, thick)
+            Imgproc.findContours(vertical, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
+            val posts = contours.map { Imgproc.boundingRect(it) }.filter {
+                it.width <= w / 30 && it.height >= w * 55 / 720 && it.height <= h * 0.22 && it.y > h * 0.25 && it.y < h * 0.62
+            }
+            var best: Rect? = null
+            for (a in posts) for (b in posts) {
+                val x1 = a.x + a.width / 2; val x2 = b.x + b.width / 2; val gw = x2 - x1
+                val gh = (a.height + b.height) / 2
+                if (gw < w * 0.2 || gw > w * 0.95 || abs(a.y - b.y) > gw * 0.15 || abs(a.height - b.height) > 0.4 * max(a.height, b.height) || gw.toDouble() / gh !in 1.5..5.0) continue
+                var covered = 0
+                for (x in x1 until x2) {
+                    val y = a.y + (b.y - a.y) * (x - x1) / gw
+                    if ((-2..8).any { d -> (band.get(y + d, x)?.get(0) ?: 0.0) > 0 }) covered++
+                }
+                if (covered > gw * 0.9 && gw * gh > (best?.let { it.width * it.height } ?: 0)) best = Rect(x1, minOf(a.y, b.y), gw, gh)
+            }
+            return best
+        } finally {
+            vertical.release(); band.release(); hierarchy.release(); tall.release(); thick.release(); contours.forEach { it.release() }
         }
     }
 
@@ -872,7 +974,8 @@ class TouchService : AccessibilityService() {
         "MACI BITIR" to "FINISH MATCH", "MACA CIK" to "PLAY MATCH", "SEHRE IN" to "CITY", "15 ALTIN" to "15 GOLD",
         "VAR A GOTUR" to "GO TO VAR", "TEKRAR OYNA" to "REPLAY", "IKIYE KATLA" to "DOUBLE IT",
         "KALEYE DOGRU KAYDIR" to "SWIPE TOWARD", "KALEYE KAYDIR" to "SWIPE TOWARD", "VURACAGIN YERE DOKUN" to "TAP WHERE YOU WANT",
-        "KRITIK AN" to "KEY MOMENT", "KARAR" to "DECISION", "HOCA GUVENI" to "COACH TRUST",
+        "GOLU KABUL ET" to "CONTINUE", "BIR SANS DAHA" to "ONE MORE CHANCE", "VAR A GIDILSIN MI" to "OFFSIDE CHECK",
+        "KALECI CIKTI" to "KEEPER IS OUT", "YAVASCA KAYDIR" to "CHIP", "KRITIK AN" to "KEY MOMENT", "KARAR" to "DECISION", "HOCA GUVENI" to "COACH TRUST",
         "TOPU KAPTIRDIN" to "LOST THE BALL", "ERKEN" to "EARLY", "GEC" to "LATE"
     )
     // Kelimelerin tamamı, sırayla ve yan yana geçmeli (küçük OCR hatasına izin verilir)
