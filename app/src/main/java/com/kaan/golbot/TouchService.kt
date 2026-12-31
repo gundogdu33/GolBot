@@ -124,7 +124,7 @@ class TouchService : AccessibilityService() {
                 status = "Android sürümü desteklenmiyor"
             }
 
-            handler.postDelayed(this, 1300L)
+            handler.postDelayed(this, 800L)
         }
     }
 
@@ -266,12 +266,20 @@ class TouchService : AccessibilityService() {
 
                 val text = normalize(result.text)
 
-                // Menü ve öğretici kontrolü önce yapılır.
-                if (analyzeMenu(result, bitmap)) {
+                // Önce oyun talimatını tanı.
+                val decision = analyzeGameDecision(text)
+
+                // Menü kontrolü artık pozisyon analizinden sonra.
+                if (
+                    analyzeMenu(
+                        result,
+                        bitmap,
+                        pitchDetected,
+                        decision
+                    )
+                ) {
                     return@addOnSuccessListener
                 }
-
-                val decision = analyzeGameDecision(text)
 
                 // Sonuç ekranından çıkıldıysa sonuç kilidini kaldır.
                 if (decision?.type != PositionType.RESULT) {
@@ -393,7 +401,6 @@ class TouchService : AccessibilityService() {
             else -> "UNKNOWN_RESULT"
         }
 
-        // Aynı sonuç ekranını her karede tekrar sayma.
         if (resultKey != lastHandledResult) {
             when (resultKey) {
                 "YOU LOST THE BALL" -> {
@@ -444,10 +451,10 @@ class TouchService : AccessibilityService() {
 
     private fun analyzeMenu(
         result: Text,
-        bitmap: Bitmap
+        bitmap: Bitmap,
+        pitchDetected: Boolean,
+        decision: GameDecision?
     ): Boolean {
-        val candidates =
-            mutableListOf<Pair<String, android.graphics.Rect>>()
 
         val allText = normalize(result.text)
 
@@ -455,6 +462,17 @@ class TouchService : AccessibilityService() {
             allText.contains("DONT SHOW THIS TUTORIAL AGAIN") ||
             allText.contains("SHOW THIS TUTORIAL AGAIN") ||
             allText.contains("TUTORIAL")
+
+        // Oyun talimatları menü değildir.
+        if (
+            decision != null &&
+            decision.type != PositionType.RESULT
+        ) {
+            return false
+        }
+
+        val candidates =
+            mutableListOf<Pair<String, android.graphics.Rect>>()
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
@@ -473,7 +491,7 @@ class TouchService : AccessibilityService() {
 
         if (candidates.isEmpty()) {
             if (tutorialVisible) {
-                status = "Öğretici penceresi algılandı: Güvenli ilerleme düğmesi bekleniyor"
+                status = "Öğretici penceresi algılandı: Güvenli düğme bekleniyor"
                 return true
             }
 
@@ -488,13 +506,23 @@ class TouchService : AccessibilityService() {
         }
 
         if (menuTapCount >= maximumMenuTaps) {
-            status = "Menü: Güvenlik sınırı - Botu yeniden başlat"
-            return true
+            menuTapCount = 0
         }
 
         for ((buttonText, bounds) in candidates) {
+
+            // Saha üzerindeyken yalnızca gol kabul düğmesine izin ver.
+            if (pitchDetected && buttonText != "ACCEPT THE GOAL") {
+                continue
+            }
+
+            // Saha dışında gol kabul seçeneğine basma.
+            if (!pitchDetected && buttonText == "ACCEPT THE GOAL") {
+                continue
+            }
+
             if (!isGreenButton(bitmap, bounds)) {
-                Log.d("GolBot", "Yeşil buton doğrulanmadı: $buttonText")
+                Log.d("GolBot", "Yeşil düğme doğrulanmadı: $buttonText")
                 continue
             }
 
@@ -532,7 +560,7 @@ class TouchService : AccessibilityService() {
                 status = "Menü tıklandı: $buttonText"
                 Log.d("GolBot", status)
             } else {
-                status = "Menü dokunması gönderilemedi"
+                status = "Menü dokunuşu gönderilemedi"
             }
 
             return true
@@ -591,21 +619,18 @@ class TouchService : AccessibilityService() {
     }
 
     private fun allowedButton(text: String): String? {
-        // GO TO THE CITY ve benzeri şehir seçenekleri özellikle yoktur.
         val allowed = listOf(
+            "ACCEPT THE GOAL",
+            "START MATCH",
             "CONTINUE",
             "CONTINUE MATCH",
             "PLAY ON",
             "NEXT MATCH",
             "RESUME MATCH",
             "PLAY MATCH",
-            "START MATCH",
-            "NEXT DAY",
             "END THE DAY",
-            "ACCEPT THE GOAL",
-            "RESUME",
-            "PROCEED",
-            "DONE"
+            "NEXT DAY",
+            "RESUME"
         )
 
         return allowed.firstOrNull { it == text }
@@ -696,7 +721,8 @@ class TouchService : AccessibilityService() {
                 text.contains("TAP WHERE YOU WANT TO SHOOT") ||
                 text.contains("TAKE THE SHOT") ||
                 text.contains("FINISH IT") ||
-                text.contains("HIT THE BACK OF THE NET") ->
+                text.contains("HIT THE BACK OF THE NET") ||
+                text.contains("HIT IT FIRST TIME") ->
                 GameDecision(
                     PositionType.NORMAL_SHOT,
                     "Normal şut",
@@ -716,7 +742,8 @@ class TouchService : AccessibilityService() {
             text.contains("OR TAP WHERE YOU WANT TO SHOOT") ||
             text.contains("TAKE THE SHOT") ||
             text.contains("FINISH IT") ||
-            text.contains("HIT THE BACK OF THE NET")
+            text.contains("HIT THE BACK OF THE NET") ||
+            text.contains("HIT IT FIRST TIME")
     }
 
     // ŞUT VE KALE HEDEFİ
@@ -819,13 +846,11 @@ class TouchService : AccessibilityService() {
             else -> "DRIBBLE"
         }
 
-        // IT'S YOUR TURN tek başına hareket komutu değildir.
         if (prompt == "IT S YOUR TURN") {
             status = "Çalım sırası geldi: Hareket talimatı bekleniyor"
             return
         }
 
-        // Yeni ve farklı çalım talimatı geldiğinde yeni hareket hakkı aç.
         if (prompt != lastDribblePrompt) {
             lastDribblePrompt = prompt
             actionTriggered = false
@@ -1306,6 +1331,8 @@ class TouchService : AccessibilityService() {
                 append(" | Kaleci: ${visual.keeperCandidates}")
             }
         }
+
+        status = message
 
         if (lastDecision != key) {
             Log.d("GolBot", "YENİ KARAR: $message")
