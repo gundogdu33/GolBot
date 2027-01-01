@@ -119,6 +119,10 @@ class TouchService : AccessibilityService() {
     private var lastHandledResultTime = 0L
     private var penaltySideToggle = 1
     private var pitchActionToggle = 0
+    @Volatile private var frameTime = 0L
+    private var ringTapsScreen = false
+    private var dribbleUntil = 0L
+    private var forbidden: List<android.graphics.Rect> = emptyList()
 
     private val loopRunnable = object : Runnable {
         override fun run() {
@@ -128,6 +132,10 @@ class TouchService : AccessibilityService() {
                 return
             }
             updateDot(true)
+            if (System.currentTimeMillis() - lastProgressTime > 6000L) {
+                menuTapCount = 0; lastTapText = ""; ringTapPending = false; screenshotBusy = false
+                resetActionTracking(); lastProgressTime = System.currentTimeMillis()
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) takeGameScreenshot()
             else stopBot("Android sürümü desteklenmiyor")
             handler.postDelayed(this, loopDelayMs.coerceAtMost(350L))
@@ -150,7 +158,7 @@ class TouchService : AccessibilityService() {
         ) ?: ""
         val merged = (raw.split(",") + listOf(
             "FINISH MATCH", "CITY", "TOWN", "HEADING TO", "PREPARING THE CITY", "TRAVEL", "MAP",
-            "WATCH AD", "15 GOLD", "GOLD", "QUIT", "FORFEIT"
+            "WATCH AD", "WATCH AN AD", "AN AD", "15 GOLD", "GOLD", "QUIT", "FORFEIT"
         )).map { normalize(it) }.filter { it.isNotBlank() }.distinct()
         dynamicBlockedWords = merged
         dribbleDurationMs = prefs.getLong("dribble_duration", 480L).coerceIn(200L, 1200L)
@@ -170,18 +178,19 @@ class TouchService : AccessibilityService() {
             if (floatingView != null) { updateDot(isRunning); return@post }
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
             val bar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(12, 8, 12, 8)
+                setPadding(4, 4, 4, 4)
                 setBackgroundColor(Color.parseColor("#CC1A1A1A"))
             }
             val dot = TextView(this).apply {
                 text = "●"
-                textSize = 20f
-                setPadding(8, 0, 12, 0)
+                textSize = 10f
+                setPadding(4, 0, 4, 0)
                 setTextColor(if (isRunning) Color.parseColor("#00E676") else Color.parseColor("#FF5252"))
             }
             statusDot = dot
+            val version = TextView(this).apply { text = "v10"; textSize = 10f; setTextColor(Color.WHITE) }
             val btnPlay = Button(this).apply {
                 text = "Başlat"
                 setOnClickListener { isPaused = false; reloadSettings(); startBot() }
@@ -194,13 +203,17 @@ class TouchService : AccessibilityService() {
                 text = "Durdur"
                 setOnClickListener { isPaused = false; stopBot("Yüzen çubuktan Durdur"); hideFloatingControls() }
             }
-            bar.addView(dot); bar.addView(btnPlay); bar.addView(btnPause); bar.addView(btnStop)
+            bar.addView(version); bar.addView(dot)
+            for (button in listOf(btnPlay, btnPause, btnStop)) {
+                button.textSize = 10f; button.minWidth = 0; button.minimumWidth = 0; button.minHeight = 0; button.minimumHeight = 0
+                button.setPadding(8, 8, 8, 8); bar.addView(button)
+            }
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.TOP or Gravity.START; x = 40; y = 140 }
+            ).apply { gravity = Gravity.TOP or Gravity.START; x = 0; y = (resources.displayMetrics.heightPixels * 0.24f).toInt() }
 
             var initialX = 0; var initialY = 0; var touchX = 0f; var touchY = 0f
             bar.setOnTouchListener { _, event ->
@@ -267,6 +280,7 @@ class TouchService : AccessibilityService() {
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     var rawBitmap: Bitmap? = null
                     var scaledBitmap: Bitmap? = null
+                    frameTime = System.currentTimeMillis()
                     try {
                         val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
                         rawBitmap = hw?.copy(Bitmap.Config.ARGB_8888, false)
@@ -295,6 +309,15 @@ class TouchService : AccessibilityService() {
         if (!fastLaneActive) passToShotFastLane = false
         val visual = if (openCvReady) analyzeVisualFrame(bitmap) else null
         val pitchDetected = visual?.greenRatio?.let { it > 0.18 } ?: looksLikePitch(bitmap)
+        if (pitchDetected) findRing(bitmap)?.let { ring ->
+            val goal = visual?.likelyGoalRegion
+            val keeper = visual?.likelyKeeperRegion
+            if (ringTapsScreen) scheduleRingTap(ring, ring.x, ring.y, bitmap.width, bitmap.height)
+            else if (goal != null) {
+                val right = keeper == null || keeper.x + keeper.width / 2 < goal.x + goal.width / 2
+                scheduleRingTap(ring, goal.x + goal.width * (if (right) 0.84f else 0.16f), goal.y + goal.height * 0.65f, bitmap.width, bitmap.height)
+            }
+        }
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
             .addOnSuccessListener { result ->
                 if (!isRunning) return@addOnSuccessListener
@@ -302,26 +325,31 @@ class TouchService : AccessibilityService() {
                 if (containsFuzzy(text, "HEADING TO THE CITY") || containsFuzzy(text, "PREPARING THE CITY")) return@addOnSuccessListener
                 if (isMatchResultScreen(text) || containsFuzzy(text, "WEEKEND")) { menuTapCount = 0; lastTapText = ""; actionTriggered = false }
                 if (handleUiScreen(result, bitmap, text)) return@addOnSuccessListener
-                val ring = if (pitchDetected) findRing(bitmap) else null
-                if (ring != null) {
-                    val goal = visual?.likelyGoalRegion
-                    if (containsFuzzy(text, "EKRANA DOKUN")) scheduleRingTap(ring.first, ring.second, bitmap.width, bitmap.height)
-                    else if (goal != null) scheduleRingTap(visual?.shotTargetX ?: (goal.x + goal.width * 0.80f),
-                        visual?.shotTargetY ?: (goal.y + goal.height * 0.45f), bitmap.width, bitmap.height)
+                forbidden = result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
+                    val t = normalize(l.text); val b = l.boundingBox
+                    if (b != null && (containsFuzzy(t, "GOLD") || containsFuzzy(t, "WATCH AN AD") || containsFuzzy(t, "WATCH AD")))
+                        android.graphics.Rect(b.left - b.width() * 8 / 10, b.top - b.height() * 2, b.right + b.width() * 8 / 10, b.bottom + b.height() * 2)
+                    else null
+                }
+                if (containsFuzzy(text, "RING FILLS") || containsFuzzy(text, "HALKA DOLUNCA") || containsFuzzy(text, "RING IS FULL")) {
+                    ringTapsScreen = !(containsFuzzy(text, "WHERE") || containsFuzzy(text, "GOAL") || containsFuzzy(text, "VURACAGIN"))
+                    dribbleUntil = 0L
                     return@addOnSuccessListener
                 }
-                if (containsFuzzy(text, "HALKA DOLUNCA")) return@addOnSuccessListener
                 val decision = analyzeGameDecision(text)
                 if (analyzeMenu(result, bitmap, pitchDetected, decision)) return@addOnSuccessListener
                 if (decision?.type != PositionType.RESULT && System.currentTimeMillis() - lastHandledResultTime > 2200L) {
                     lastHandledResult = ""; lastHandledResultTime = 0L
                 }
+                if (decision != null && decision.type != PositionType.DRIBBLE) dribbleUntil = 0L
+                if (decision == null && pitchDetected && System.currentTimeMillis() < dribbleUntil) { continueDribble(bitmap, visual); return@addOnSuccessListener }
+                if (decision != null && decision.type != PositionType.RESULT && !pitchDetected) return@addOnSuccessListener
                 if (decision != null) {
                     when (decision.type) {
                         PositionType.RESULT -> { processResult(text); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.DRIBBLE -> { menuTapCount = 0; processDribble(bitmap, text); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.CHIP_SHOT -> { menuTapCount = 0; processChipShot(visual, bitmap); showDecision(decision, visual); return@addOnSuccessListener }
-                        PositionType.BICYCLE_KICK -> { menuTapCount = 0; processBicycleKick(visual, bitmap, false); showDecision(decision, visual); return@addOnSuccessListener }
+                        PositionType.BICYCLE_KICK -> { menuTapCount = 0; ringTapsScreen = false; showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.FREE_KICK -> { menuTapCount = 0; processAutoShot(visual, bitmap, text, true, containsFuzzy(text, "WIND"), false); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.PENALTY -> { menuTapCount = 0; processPenaltyShot(visual, bitmap, canTapGoal(text)); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.NORMAL_SHOT, PositionType.FIRST_TIME_SHOT -> {
@@ -329,7 +357,7 @@ class TouchService : AccessibilityService() {
                             showDecision(decision, visual); return@addOnSuccessListener
                         }
                         PositionType.PASS -> { menuTapCount = 0; processPassOrRing(bitmap, visual, text); showDecision(decision, visual); return@addOnSuccessListener }
-                        PositionType.TIMING -> { menuTapCount = 0; processBicycleKick(visual, bitmap, true); showDecision(decision, visual); return@addOnSuccessListener }
+                        PositionType.TIMING -> { menuTapCount = 0; showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.CONTROL -> {
                             menuTapCount = 0; passToShotFastLane = true; lastPassOrControlTime = System.currentTimeMillis(); actionTriggered = false
                             processAutoShot(visual, bitmap, text, false, containsFuzzy(text, "WIND"), true)
@@ -355,12 +383,17 @@ class TouchService : AccessibilityService() {
             tapUi(bitmap, line.second.exactCenterX(), line.second.exactCenterY())
             return true
         }
+        val onNavBar = lines.firstOrNull { (t, b) -> t == "HOME" && b.centerY() > bitmap.height * 0.93f }
+        if (onNavBar != null && (containsFuzzy(text, "LEAGUE") || containsFuzzy(text, "SHOP")) && !containsFuzzy(text, "PLAY MATCH")) return press(onNavBar)
         // Altin/reklam teklifi: alttaki yaziyla gec, yesil dugmeye basma
         if (containsFuzzy(text, "ONE MORE CHANCE") || containsFuzzy(text, "OFFSIDE CHECK") || containsFuzzy(text, "TO VAR") || containsFuzzy(text, "15 GOLD")) {
-            val pass = lines.filter { (t, b) -> b.centerY() > bitmap.height * 0.80f && (t == "PLAY ON" || t == "CONTINUE" || t.startsWith("ACCEPT")) }
+            dribbleUntil = 0L
+            val pass = lines.filter { (t, b) -> b.centerY() > bitmap.height * 0.80f && (containsFuzzy(t, "PLAY ON") || t == "CONTINUE" || t.startsWith("ACCEPT")) }
                 .maxByOrNull { it.second.centerY() }
-            if (press(pass)) return true
+            if (!press(pass) && containsFuzzy(text, "ONE MORE CHANCE")) tapUi(bitmap, bitmap.width * 0.5f, bitmap.height * 0.944f)
+            return true // bu ekranda baska hicbir yere basilmaz
         }
+        if (press(lines.firstOrNull { it.first == "NO THANKS" || it.first == "THANKS" })) return true
         if (press(lines.firstOrNull { it.first.endsWith("END THE DAY") })) return true
         // Sehir/arkadas secimi karti
         if (!containsFuzzy(text, "DECISION") && (containsFuzzy(text, "PROFESSIONALISM") || containsFuzzy(text, "IN TOWN"))) {
@@ -450,9 +483,11 @@ class TouchService : AccessibilityService() {
     }
 
     private var ringTapPending = false
-    private var ringDelayMs = 400L
+    private var ringOffsetMs = 0L
 
-    private fun findRing(bitmap: Bitmap): Pair<Float, Float>? {
+    private data class Ring(val x: Float, val y: Float, val filled: Float)
+
+    private fun findRing(bitmap: Bitmap): Ring? {
         val rgba = Mat(); val hsv = Mat(); val mask = Mat(); val work = Mat(); val hierarchy = Mat()
         val contours = ArrayList<MatOfPoint>()
         try {
@@ -475,7 +510,16 @@ class TouchService : AccessibilityService() {
                     val p = bitmap.getPixel(cx + dx, cy + dy)
                     if (max(Color.red(p), Color.green(p)) > 150) bright++
                 }
-                if (bright >= 15) return Pair(cx.toFloat(), cy.toFloat())
+                if (bright >= 15) {
+                    // ic sari halkanin dis halkaya orani = doluluk
+                    var left = r.x + r.width; var right = r.x
+                    for (x in r.x until r.x + r.width) {
+                        val p = bitmap.getPixel(x, cy)
+                        if (Color.red(p) > 150 && Color.green(p) > 130 && Color.blue(p) < Color.green(p) * 0.65) { if (x < left) left = x; if (x > right) right = x }
+                    }
+                    val filled = if (right > left) (right - left).toFloat() / r.width else 0f
+                    return Ring(cx.toFloat(), cy.toFloat(), filled)
+                }
             }
             return null
         } catch (_: Exception) { return null } finally {
@@ -484,14 +528,17 @@ class TouchService : AccessibilityService() {
     }
 
     // Halka görününce, dolmasını bekleyip dokun
-    private fun scheduleRingTap(x: Float, y: Float, w: Int, h: Int) {
+    private fun scheduleRingTap(ring: Ring, x: Float, y: Float, w: Int, h: Int) {
         if (ringTapPending || System.currentTimeMillis() - lastAutoActionTime < 1500L) return
         val p = mapScreenshotPointToScreen(x, y, w, h) ?: return
+        // halka yaklasik 650 ms'de dolar; goruntunun yasi dusulur
+        val age = System.currentTimeMillis() - frameTime
+        val wait = (((1f - ring.filled.coerceIn(0f, 0.9f) / 0.9f) * 650f).toLong() - age + ringOffsetMs).coerceIn(0L, 900L)
         ringTapPending = true
         handler.postDelayed({
             ringTapPending = false
             if (isRunning && tap(p.x, p.y)) { lastAutoActionTime = System.currentTimeMillis(); lastProgressTime = lastAutoActionTime }
-        }, ringDelayMs)
+        }, wait)
     }
 
     private fun processPitchFallback(bitmap: Bitmap, visual: VisualAnalysis?, text: String, fastLane: Boolean) {
@@ -541,8 +588,8 @@ class TouchService : AccessibilityService() {
             containsFuzzy(text, "GOAL") -> "GOAL"
             else -> "UNKNOWN_RESULT"
         }
-        if (resultKey != lastHandledResult && containsFuzzy(text, "EARLY")) ringDelayMs = (ringDelayMs + 100L).coerceAtMost(700L)
-        if (resultKey != lastHandledResult && containsFuzzy(text, "LATE")) ringDelayMs = (ringDelayMs - 100L).coerceAtLeast(100L)
+        if (resultKey != lastHandledResult && containsFuzzy(text, "EARLY")) ringOffsetMs = (ringOffsetMs + 80L).coerceAtMost(320L)
+        if (resultKey != lastHandledResult && containsFuzzy(text, "LATE")) ringOffsetMs = (ringOffsetMs - 80L).coerceAtLeast(-320L)
         if (resultKey != lastHandledResult) {
             if (resultKey == "YOU LOST THE BALL") { if (lastDribbleDirection < 0) leftDribbleLosses++ else if (lastDribbleDirection > 0) rightDribbleLosses++ }
             if (resultKey == "SAVED" || resultKey == "YOU MISSED IT") { penaltySideToggle = -penaltySideToggle; nextPreferredDirection = -nextPreferredDirection }
@@ -693,7 +740,7 @@ class TouchService : AccessibilityService() {
         listOf("BICYCLE", "OVERHEAD", "VOLLEY", "CROSS INCOMING", "HEADER").any { containsFuzzy(text, it) } -> GameDecision(PositionType.BICYCLE_KICK, "Rövaşata / Kafa", "Rövaşata")
         listOf("PENALTY", "SHOOTOUT").any { containsFuzzy(text, it) } -> GameDecision(PositionType.PENALTY, "Penaltı", "Penaltı")
         listOf("FREE KICK", "OVER THE WALL", "BEND IT", "STEP UP TO THE BALL", "GRAB THE BALL").any { containsFuzzy(text, it) } -> GameDecision(PositionType.FREE_KICK, "Frikik", "Frikik")
-        listOf("SLALOM", "DRIBBLE", "HOLD AND DRAG", "BEAT YOUR MAN", "BEAT THE DEFENDER", "TAKE ON", "WEAVE", "NUTMEG", "STEP OVER", "FEINT", "SOLO RUN", "YOUR TURN").any { containsFuzzy(text, it) } -> GameDecision(PositionType.DRIBBLE, "Çalım", "Çalım")
+        listOf("SLALOM", "DRIBBLE", "SWIPE SIDEWAYS", "HOLD AND DRAG", "BEAT YOUR MAN", "BEAT THE DEFENDER", "TAKE ON", "WEAVE", "NUTMEG", "STEP OVER", "FEINT", "SOLO RUN", "YOUR TURN").any { containsFuzzy(text, it) } -> GameDecision(PositionType.DRIBBLE, "Çalım", "Çalım")
         listOf("TAP THE RING", "SWIPE TO GOAL", "TEAMMATE PASS", "SWIPE AT GOAL", "TAKE THE PASS", "PASS TO YOUR").any { containsFuzzy(text, it) } -> GameDecision(PositionType.PASS, "Pas/Şut", "Pas/Şut")
         listOf("CONTROL IT", "CONTROL THE BALL").any { containsFuzzy(text, it) } -> GameDecision(PositionType.CONTROL, "Kontrol", "Kontrol")
         listOf("TIMING", "TIME IT", "TAP NOW").any { containsFuzzy(text, it) } -> GameDecision(PositionType.TIMING, "Zamanlama", "Zamanlama")
@@ -797,6 +844,9 @@ class TouchService : AccessibilityService() {
             if (tight) {
                 val farSideRight = if (keeper != null) (keeper.x + keeper.width / 2.0) < gc else (gc < bitmap.width * 0.50)
                 goal.x + goal.width * (if (farSideRight) 0.82f else 0.18f)
+            } else if (isFreeKick) {
+                val right = keeper == null || keeper.x + keeper.width / 2.0 < gc
+                goal.x + goal.width * (if (right) 0.88f else 0.12f)
             } else visual?.shotTargetX ?: (goal.x + goal.width * 0.76f)
         } else bitmap.width * (if (penaltySideToggle > 0) 0.74f else 0.26f)
         if (isWindy) {
@@ -806,6 +856,7 @@ class TouchService : AccessibilityService() {
             tx = (tx - shift).coerceIn(minX, maxX)
         }
         val ty = if (goal != null) when {
+            containsFuzzy(text, "ONE ON ONE") -> goal.y + goal.height * 0.80f
             tight -> goal.y + goal.height * 0.26f; profile.lowShotsWeak || profile.aerialStrong -> goal.y + goal.height * 0.74f
             profile.highShotsWeak || profile.aerialWeak -> goal.y + goal.height * 0.26f; isFreeKick -> goal.y + goal.height * 0.28f
             else -> visual?.shotTargetY ?: (goal.y + goal.height * 0.45f)
@@ -818,37 +869,111 @@ class TouchService : AccessibilityService() {
         if (now - lastAutoActionTime < cooldown) return
         val end = mapScreenshotPointToScreen(tx, ty, bitmap.width, bitmap.height) ?: return
         val startX = if (tight && goal != null) bitmap.width * (if (goal.x + goal.width / 2.0 < bitmap.width * 0.50) 0.38f else 0.62f) else bitmap.width * 0.50f
-        val start = mapScreenshotPointToScreen(startX, bitmap.height * 0.76f, bitmap.width, bitmap.height) ?: return
+        val ball = findBall(bitmap)
+        val start = mapScreenshotPointToScreen(ball?.first ?: startX, ball?.second ?: (bitmap.height * 0.82f), bitmap.width, bitmap.height) ?: return
         val duration = when { fastLane -> 190L; tight -> 300L; else -> 240L }
         actionTriggered = true; lastAutoActionTime = now; lastProgressTime = now; passToShotFastLane = false
         if (!(if (canTapGoal(text)) tap(end.x, end.y) else swipe(start.x, start.y, end.x, end.y, duration))) actionTriggered = false
+        else handler.postDelayed({ actionTriggered = false }, 1100L)
     }
 
     private fun processDribble(bitmap: Bitmap, text: String) {
         if (!isRunning) return
-        val prompt = when { containsFuzzy(text, "SLALOM") -> "SLALOM"; containsFuzzy(text, "HOLD AND DRAG") -> "HOLD AND DRAG"; else -> "DRIBBLE" }
-        if (prompt != lastDribblePrompt) { lastDribblePrompt = prompt; actionTriggered = false }
-        if (actionTriggered) return
-        val now = System.currentTimeMillis(); if (now - lastDribbleTime < dribbleCooldown) return
+        dribbleUntil = System.currentTimeMillis() + 10000L
         val dir = when {
-            containsFuzzy(text, "LEFT") && !containsFuzzy(text, "RIGHT") -> -1; containsFuzzy(text, "RIGHT") && !containsFuzzy(text, "LEFT") -> 1
-            else -> chooseDribbleDirection(bitmap).takeIf { it != 0 } ?: nextPreferredDirection
+            containsFuzzy(text, "LEFT") && !containsFuzzy(text, "RIGHT") -> -1
+            containsFuzzy(text, "RIGHT") && !containsFuzzy(text, "LEFT") -> 1
+            else -> opponentSide(bitmap)?.let { -it } ?: return // rakip yaklasmadan dokunma
         }
-        val cx = bitmap.width / 2f; val cy = bitmap.height * 0.72f
-        val ratio = if (prompt == "SLALOM") (dribbleDistanceRatio * 1.20f).coerceAtMost(0.45f) else dribbleDistanceRatio
-        val ex = (cx + dir * bitmap.width * ratio).coerceIn(bitmap.width * 0.12f, bitmap.width * 0.88f)
-        val ps = mapScreenshotPointToScreen(cx, cy, bitmap.width, bitmap.height) ?: return
-        val pe = mapScreenshotPointToScreen(ex, cy, bitmap.width, bitmap.height) ?: return
-        actionTriggered = true
-        val duration = if (prompt == "SLALOM") (dribbleDurationMs * 1.15f).toLong().coerceAtMost(1200L) else dribbleDurationMs
-        if (swipe(ps.x, ps.y, pe.x, pe.y, duration)) {
-            lastDribbleTime = now; lastProgressTime = now; lastDribbleDirection = dir; nextPreferredDirection = -dir
-            if (prompt == "SLALOM") {
-                val secondEx = (cx - dir * bitmap.width * (ratio * 0.7f)).coerceIn(bitmap.width * 0.12f, bitmap.width * 0.88f)
-                val secondPe = mapScreenshotPointToScreen(secondEx, cy, bitmap.width, bitmap.height)
-                handler.postDelayed({ if (isRunning) { if (secondPe != null) swipe(pe.x, pe.y, secondPe.x, secondPe.y, duration); actionTriggered = false } }, 460L)
+        quickSwipe(bitmap, dir)
+    }
+
+    private fun continueDribble(bitmap: Bitmap, visual: VisualAnalysis?) {
+        val side = opponentSide(bitmap)
+        if (side != null) { quickSwipe(bitmap, -side); return }
+        // yalniz kaleci kaldi: uzak alt koseye sut
+        val goal = visual?.likelyGoalRegion ?: return
+        if (goal.width < bitmap.width * 0.55) return
+        dribbleUntil = 0L; actionTriggered = false
+        processAutoShot(visual, bitmap, "ONE ON ONE", false, false, true)
+    }
+
+    // Basili tutmadan hizli saga/sola kaydirma
+    private fun quickSwipe(bitmap: Bitmap, dir: Int) {
+        val now = System.currentTimeMillis(); if (now - lastDribbleTime < 900L) return
+        val cx = bitmap.width * 0.5f; val cy = bitmap.height * 0.75f
+        val from = mapScreenshotPointToScreen(cx, cy, bitmap.width, bitmap.height) ?: return
+        val to = mapScreenshotPointToScreen(cx + dir * bitmap.width * 0.30f, cy, bitmap.width, bitmap.height) ?: return
+        if (swipe(from.x, from.y, to.x, to.y, 130L)) {
+            lastDribbleTime = now; lastProgressTime = now; lastDribbleDirection = dir
+            dribbleUntil = now + 6000L
+        }
+    }
+
+    // Yakindaki rakip oyuncumuzun solunda (-1) mi sagunda (1) mi
+    private fun opponentSide(bitmap: Bitmap): Int? {
+        val rgba = Mat(); val hsv = Mat(); val mask = Mat(); val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, org.opencv.core.Size(13.0, 13.0))
+        try {
+            Utils.bitmapToMat(bitmap, rgba); Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGB2HSV)
+            Core.inRange(hsv, Scalar(35.0, 90.0, 20.0), Scalar(90.0, 255.0, 255.0), mask)
+            Core.bitwise_not(mask, mask)
+            Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN, kernel)
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            val people = contours.map { Imgproc.boundingRect(it) }.filter {
+                it.height > bitmap.height * 0.07 && it.height < bitmap.height * 0.35 && it.width < bitmap.width * 0.45 &&
+                    it.y + it.height > bitmap.height * 0.50 && it.y + it.height < bitmap.height * 0.92
             }
-        } else actionTriggered = false
+            val own = people.filter { abs(it.x + it.width / 2 - bitmap.width * 0.55) < bitmap.width * 0.25 }
+                .maxByOrNull { it.y + it.height } ?: return null
+            val near = people.filter { it != own && abs((it.y + it.height) - (own.y + own.height)) < bitmap.height * 0.16 }
+                .minByOrNull { abs(it.x - own.x) } ?: return null
+            return if (near.x + near.width / 2 < own.x + own.width / 2) -1 else 1
+        } catch (_: Exception) { return null } finally {
+            rgba.release(); hsv.release(); mask.release(); hierarchy.release(); kernel.release(); contours.forEach { it.release() }
+        }
+    }
+
+    // Top: ekranin altinda cimin ustundeki yuvarlak beyaz nesne
+    private fun findBall(bitmap: Bitmap): Pair<Float, Float>? {
+        val rgba = Mat(); val hsv = Mat(); val mask = Mat(); val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, org.opencv.core.Size(9.0, 9.0))
+        try {
+            Utils.bitmapToMat(bitmap, rgba); Imgproc.cvtColor(rgba, hsv, Imgproc.COLOR_RGB2HSV)
+            Core.inRange(hsv, Scalar(0.0, 0.0, 150.0), Scalar(180.0, 90.0, 255.0), mask)
+            Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_CLOSE, kernel)
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            val balls = contours.mapNotNull { c ->
+                val r = Imgproc.boundingRect(c)
+                if (r.width !in 20..60 || r.height !in 20..60 || r.width.toDouble() / r.height !in 0.75..1.3 ||
+                    r.y < bitmap.height * 0.60 || r.y > bitmap.height * 0.90 || Imgproc.contourArea(c) / (r.width * r.height) < 0.55
+                ) return@mapNotNull null
+                var dark = 0
+                for (y in r.y until r.y + r.height step 2) for (x in r.x until r.x + r.width step 2) {
+                    val p = bitmap.getPixel(x, y)
+                    if (maxOf(Color.red(p), Color.green(p), Color.blue(p)) < 110) dark++
+                }
+                if (dark * 25 > r.width * r.height / 4) r else null
+            }
+            val ball = balls.maxByOrNull { it.y } ?: return null
+            return Pair(ball.x + ball.width / 2f, ball.y + ball.height / 2f)
+        } catch (_: Exception) { return null } finally {
+            rgba.release(); hsv.release(); mask.release(); hierarchy.release(); kernel.release(); contours.forEach { it.release() }
+        }
+    }
+
+    // Botun kendi dugmelerine ve altin/reklam alanina dokunma
+    private fun isOffLimits(x: Float, y: Float): Boolean {
+        floatingView?.let { v ->
+            val at = IntArray(2); v.getLocationOnScreen(at)
+            if (x >= at[0] && x <= at[0] + v.width && y >= at[1] && y <= at[1] + v.height) return true
+        }
+        val size = Point()
+        @Suppress("DEPRECATION") (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealSize(size)
+        val k = if (size.x > 720) 720f / size.x else 1f
+        return forbidden.any { it.contains((x * k).toInt(), (y * k).toInt()) }
     }
 
     private fun chooseDribbleDirection(bitmap: Bitmap): Int {
@@ -1009,11 +1134,11 @@ class TouchService : AccessibilityService() {
         return c > 0 && g.toFloat() / c > 0.18f
     }
     private fun tap(x: Float, y: Float): Boolean {
-        if (!isRunning) return false
+        if (!isRunning || isOffLimits(x, y)) return false
         return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 100)).build(), null, null)
     }
     private fun swipe(sx: Float, sy: Float, ex: Float, ey: Float, duration: Long): Boolean {
-        if (!isRunning) return false
+        if (!isRunning || isOffLimits(sx, sy)) return false
         return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(sx, sy); lineTo(ex, ey) }, 0, duration)).build(), null, null)
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
