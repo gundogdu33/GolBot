@@ -323,7 +323,7 @@ class TouchService : AccessibilityService() {
                         PositionType.CHIP_SHOT -> { menuTapCount = 0; processChipShot(visual, bitmap); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.BICYCLE_KICK -> { menuTapCount = 0; processBicycleKick(visual, bitmap, false); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.FREE_KICK -> { menuTapCount = 0; processAutoShot(visual, bitmap, text, true, containsFuzzy(text, "WIND"), false); showDecision(decision, visual); return@addOnSuccessListener }
-                        PositionType.PENALTY -> { menuTapCount = 0; processPenaltyShot(visual, bitmap); showDecision(decision, visual); return@addOnSuccessListener }
+                        PositionType.PENALTY -> { menuTapCount = 0; processPenaltyShot(visual, bitmap, canTapGoal(text)); showDecision(decision, visual); return@addOnSuccessListener }
                         PositionType.NORMAL_SHOT, PositionType.FIRST_TIME_SHOT -> {
                             menuTapCount = 0; processAutoShot(visual, bitmap, text, false, containsFuzzy(text, "WIND"), fastLaneActive)
                             showDecision(decision, visual); return@addOnSuccessListener
@@ -368,6 +368,7 @@ class TouchService : AccessibilityService() {
             val pro = opts.indexOfFirst { containsFuzzy(it.first, "PROFESSIONALISM") }
             if (press(if (pro > 0) opts[pro - 1] else opts.firstOrNull())) return true
         }
+        if (press(lines.firstOrNull { (t, b) -> (t == "CONTINUE" || t == "START") && b.centerY() > bitmap.height * 0.55f })) return true
         val green = findGreenButton(bitmap)
         if (green != null) {
             val inside = lines.filter { green.contains(it.second.centerX(), it.second.centerY()) }
@@ -687,6 +688,7 @@ class TouchService : AccessibilityService() {
 
     private fun analyzeGameDecision(text: String): GameDecision? = when {
         listOf("MISSED IT", "THIN AIR", "LOST THE BALL", "SAVED").any { containsFuzzy(text, it) } -> GameDecision(PositionType.RESULT, "Pozisyon sonucu", "Sonuç")
+        containsFuzzy(text, "SWIPE TO GOAL") -> GameDecision(PositionType.NORMAL_SHOT, "Şut", "Şut")
         listOf("CHIP", "LOB", "KEEPER IS OUT").any { containsFuzzy(text, it) } -> GameDecision(PositionType.CHIP_SHOT, "Aşırtma", "Aşırtma")
         listOf("BICYCLE", "OVERHEAD", "VOLLEY", "CROSS INCOMING", "HEADER").any { containsFuzzy(text, it) } -> GameDecision(PositionType.BICYCLE_KICK, "Rövaşata / Kafa", "Rövaşata")
         listOf("PENALTY", "SHOOTOUT").any { containsFuzzy(text, it) } -> GameDecision(PositionType.PENALTY, "Penaltı", "Penaltı")
@@ -708,7 +710,9 @@ class TouchService : AccessibilityService() {
         aerialWeak = listOf("WEAK IN THE AIR", "STRUGGLES WITH CROSSES", "POOR IN THE AIR").any { containsFuzzy(text, it) }
     )
 
-    private fun processPenaltyShot(visual: VisualAnalysis?, bitmap: Bitmap) {
+    private fun canTapGoal(text: String) = containsFuzzy(text, "TAP WHERE YOU WANT") || containsFuzzy(text, "TAP THE SPOT")
+
+    private fun processPenaltyShot(visual: VisualAnalysis?, bitmap: Bitmap, tapGoal: Boolean) {
         if (!isRunning || actionTriggered) return
         val now = System.currentTimeMillis()
         if (now - lastAutoActionTime < autoActionCooldown) return
@@ -723,7 +727,7 @@ class TouchService : AccessibilityService() {
         val end = mapScreenshotPointToScreen(tx, ty, bitmap.width, bitmap.height) ?: return
         val start = mapScreenshotPointToScreen(bitmap.width * 0.50f, bitmap.height * 0.75f, bitmap.width, bitmap.height) ?: return
         actionTriggered = true; lastAutoActionTime = now; lastProgressTime = now; passToShotFastLane = false
-        if (!swipe(start.x, start.y, end.x, end.y, 260L)) actionTriggered = false
+        if (!(if (tapGoal) tap(end.x, end.y) else swipe(start.x, start.y, end.x, end.y, 260L))) actionTriggered = false
     }
 
     private fun processPassOrRing(bitmap: Bitmap, visual: VisualAnalysis?, text: String) {
@@ -817,7 +821,7 @@ class TouchService : AccessibilityService() {
         val start = mapScreenshotPointToScreen(startX, bitmap.height * 0.76f, bitmap.width, bitmap.height) ?: return
         val duration = when { fastLane -> 190L; tight -> 300L; else -> 240L }
         actionTriggered = true; lastAutoActionTime = now; lastProgressTime = now; passToShotFastLane = false
-        if (!swipe(start.x, start.y, end.x, end.y, duration)) actionTriggered = false
+        if (!(if (canTapGoal(text)) tap(end.x, end.y) else swipe(start.x, start.y, end.x, end.y, duration))) actionTriggered = false
     }
 
     private fun processDribble(bitmap: Bitmap, text: String) {
